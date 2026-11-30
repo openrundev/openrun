@@ -103,6 +103,6 @@ The OpenRun server and its built-in features, including SSO, RBAC, audit logs, a
 
 Service bindings for additional databases and data platforms (Snowflake, Databricks, SQL Server, Oracle, MongoDB, ClickHouse) are available as downloadable [service providers]({{< ref "/docs/applications/servicebindings/#binding-providers-sql-server-oracle-mongodb-snowflake-clickhouse" >}}). These are under the [PolyForm Free Trial License 1.0.0](https://polyformproject.org/licenses/free-trial/1.0.0), which allows limited duration evaluation use. Use beyond the evaluation period requires a commercial license.
 
-Paid support is planned for OpenRun and the commercial service providers. The paid plan will also include SemVer based long term support releases, with fixes backported from the `main` branch. All features and fixes will be available in releases from the `main` branch. A SOC 2 Type 2 report on the organization will be available to customers on the paid plan. Email [contact@openrun.dev](mailto:contact@openrun.dev) for support.
+Paid support for OpenRun and the commercial service providers is available with [OpenRun Enterprise]({{< ref "/enterprise" >}}). Enterprise also includes SemVer based long term support releases, with fixes backported from the `main` branch. All features and fixes will be available in releases from the `main` branch. Email [contact@openrun.dev](mailto:contact@openrun.dev) for support.
 
 To try out OpenRun, check out the [Quick Start]({{< ref "/docs/quickstart" >}}), which works on macOS, Windows and Linux.

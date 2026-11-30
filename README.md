@@ -135,7 +135,7 @@ On Kubernetes, OpenRun runs as the api server and request router, creating Kuber
 [Service bindings](https://openrun.dev/docs/applications/servicebindings/) automatically provision isolated database access for apps. Teams configure a managed or self-hosted database once, with its backups, monitoring and capacity management, and safely share that installation across multiple apps. Apps never see the administrator credentials of any bound service.
 
 - **Built-in service types**: PostgreSQL (schema and role per app), MySQL (database and user per app), SQLite (persistent volume per app), Redis and Valkey (server-enforced ACL user restricted to an app-specific key prefix).
-- **Binding providers**: SQL Server, Oracle, MongoDB (including Atlas), Snowflake, ClickHouse and Databricks are supported through out-of-process providers, installed with `openrun provider install`. Provider-backed bindings use the same workflow as the built-in types. The providers are separate downloads from the [bindings repo](https://github.com/openrundev/bindings) and are not Apache-2.0 licensed: they are under the [PolyForm Free Trial License 1.0.0](https://polyformproject.org/licenses/free-trial/1.0.0), which permits evaluation use for less than 32 consecutive days. Use beyond the evaluation period requires a commercial license, email contact@openrun.dev.
+- **Binding providers**: SQL Server, Oracle, MongoDB (including Atlas), Snowflake, ClickHouse and Databricks are supported through out-of-process providers, installed with `openrun provider install`. Provider-backed bindings use the same workflow as the built-in types. The providers are separate downloads from the [bindings repo](https://github.com/openrundev/bindings) and are not Apache-2.0 licensed: they are under the [PolyForm Free Trial License 1.0.0](https://polyformproject.org/licenses/free-trial/1.0.0), which permits evaluation use for less than 32 consecutive days. Use beyond the evaluation period requires a commercial license, see [OpenRun Enterprise](https://openrun.dev/enterprise/) or email contact@openrun.dev.
 - **Unique credentials**: Each binding gets a generated password and connection URL, injected into the app environment. Staging and prod apps get separate accounts.
 - **Derived bindings**: Multiple apps can share a schema or database with distinct least-privilege credentials (read-only, scoped or full-access grants).
 - **Health checks**: Service and binding health can be verified through the CLI and the console.
@@ -311,7 +311,7 @@ OpenRun docs are at https://openrun.dev/docs/. Report documentation bugs in the 
 
 ## Getting help
 
-Please use [Github Discussions](https://github.com/openrundev/openrun/discussions) for discussing OpenRun related topics. Please use the bug tracker for bug reports and feature requests. The [OpenRun Discord](https://discord.gg/t2P8pJFsd7) community is another option.
+Please use [Github Discussions](https://github.com/openrundev/openrun/discussions) for discussing OpenRun related topics. Please use the bug tracker for bug reports and feature requests. The [OpenRun Discord](https://discord.gg/t2P8pJFsd7) community is another option. For commercial support and long term support releases, see [OpenRun Enterprise](https://openrun.dev/enterprise/).
 
 ## Contributing
 

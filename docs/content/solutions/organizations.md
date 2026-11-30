@@ -47,3 +47,5 @@ See [OpenRun vs Retool, Appsmith and Budibase]({{< ref "compare/retool-appsmith-
 ## Cost Model
 
 OpenRun is free and open source. The main cost is the infrastructure it runs on, and [scale-to-zero]({{< ref "docs/container/config/" >}}) keeps that small: idle apps consume no resources, so a single server can host a large catalog of internal tools. Compare this with per-request pricing on managed platforms in [OpenRun vs Google Cloud Run and AWS App Runner]({{< ref "compare/cloud-run-app-runner" >}}), or see [all comparisons]({{< ref "compare" >}}).
+
+For teams that want commercial support and long term support releases, [OpenRun Enterprise]({{< ref "enterprise" >}}) is built from the same source code.

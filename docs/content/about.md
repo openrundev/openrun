@@ -126,7 +126,7 @@ For web app deployment, OpenRun covers the pipeline end to end: it builds app co
 
 ### Is OpenRun free and open source?
 
-Yes. OpenRun is Apache-2.0 licensed, developed at [github.com/openrundev/openrun](https://github.com/openrundev/openrun). There is no per-seat or per-app pricing; the only cost is the infrastructure it runs on. The optional [binding providers]({{< ref "/docs/applications/servicebindings/#binding-providers-sql-server-oracle-mongodb-snowflake-clickhouse" >}}) for databases like SQL Server, Oracle and Snowflake are separately licensed, and paid support is available. See [licensing and support]({{< ref "/blog/openrun-1.0/#licensing-and-support" >}}).
+Yes. OpenRun is Apache-2.0 licensed, developed at [github.com/openrundev/openrun](https://github.com/openrundev/openrun). There is no per-seat or per-app pricing; the only cost is the infrastructure it runs on. The optional [binding providers]({{< ref "/docs/applications/servicebindings/#binding-providers-sql-server-oracle-mongodb-snowflake-clickhouse" >}}) for databases like SQL Server, Oracle and Snowflake are separately licensed. Paid support and long term support releases are available with [OpenRun Enterprise]({{< ref "/enterprise" >}}). See [licensing and support]({{< ref "/blog/openrun-1.0/#licensing-and-support" >}}).
 
 ## How is OpenRun implemented?
 
