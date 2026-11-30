@@ -58,22 +58,25 @@ func TestOIDCLoginValidation(t *testing.T) {
 	defer ts.Close()
 	issuer = ts.URL
 	manager := &OAuthManager{Logger: testutil.TestLogger(), config: ssoPrivateHostsConfig()}
-	build := func(name string, trust bool) *oidcProvider {
+	build := func(name string, trust, ignore bool) *oidcProvider {
 		adapter, err := manager.buildProvider(name, types.AuthConfig{
-			Key: "client", Secret: "secret", DiscoveryUrl: ts.URL + oidcDiscoveryPath, Scopes: []string{"email"}, TrustUnverifiedEmail: trust,
+			Key: "client", Secret: "secret", DiscoveryUrl: ts.URL + oidcDiscoveryPath, Scopes: []string{"email"},
+			TrustUnverifiedEmail: trust, IgnoreEmailVerifiedFalse: ignore,
 		}, "https://app.example")
 		if err != nil {
 			t.Fatal(err)
 		}
 		return adapter.(*oidcProvider)
 	}
-	strict, trusting := build("oidc_company", false), build("oidc_trusting", true)
+	strict, trusting, ignoring := build("oidc_company", false, false), build("oidc_trusting", true, false), build("oidc_ignoring", false, true)
 
 	noVerification := func(c jwt.MapClaims) { delete(c, "email_verified") }
 	edov := func(c jwt.MapClaims) { delete(c, "email_verified"); c["xms_edov"] = true }
+	unverified := func(c jwt.MapClaims) { c["email_verified"] = false }
 	for _, tc := range []struct {
 		name             string
 		trust            bool // the oidc_trusting adapter (trust_unverified_email)
+		ignore           bool // the oidc_ignoring adapter (ignore_email_verified_false)
 		mutate           func(jwt.MapClaims)
 		profile          map[string]any
 		foreignSignature bool
@@ -115,6 +118,27 @@ func TestOIDCLoginValidation(t *testing.T) {
 		{name: "trusted, malformed number", trust: true, mutate: func(c jwt.MapClaims) { c["email_verified"] = 1 }, wantReason: oidcEmailDroppedMalformed},
 		{name: "trusted, malformed object", trust: true, mutate: func(c jwt.MapClaims) { c["email_verified"] = map[string]any{} }, wantReason: oidcEmailDroppedMalformed},
 		{name: "trusted, malformed with xms_edov true", trust: true, mutate: func(c jwt.MapClaims) { c["email_verified"] = "yes"; c["xms_edov"] = true }, wantReason: oidcEmailDroppedMalformed},
+		// ignore_email_verified_false: an email_verified false from either
+		// source counts as no claim, and the signed ID token's email is then
+		// trusted. Okta sends false in both for an Integration Network app
+		{name: "ignoring, verified email", ignore: true, wantVerified: true},
+		{name: "ignoring, no claim", ignore: true, mutate: noVerification, wantVerified: true},
+		{name: "ignoring, explicit false", ignore: true, mutate: unverified, wantVerified: true},
+		{name: "ignoring, string false", ignore: true, mutate: func(c jwt.MapClaims) { c["email_verified"] = "false" }, wantVerified: true},
+		{name: "ignoring, userinfo false", ignore: true, mutate: noVerification, profile: map[string]any{"sub": "subject", "email_verified": false}, wantVerified: true},
+		{name: "ignoring, false in both, same address", ignore: true, mutate: unverified, profile: map[string]any{"sub": "subject", "email": "user@example.com", "email_verified": false}, wantVerified: true},
+		{name: "ignoring, ID token false, userinfo true", ignore: true, mutate: unverified, profile: map[string]any{"sub": "subject", "email_verified": true}, wantVerified: true},
+		// Only the signed ID token's address is covered
+		{name: "ignoring, userinfo swaps email", ignore: true, mutate: unverified, profile: map[string]any{"sub": "subject", "email": "victim@example.com", "email_verified": false}, wantReason: oidcEmailDroppedMismatch},
+		{name: "ignoring, userinfo swaps email without claim", ignore: true, mutate: unverified, profile: map[string]any{"sub": "subject", "email": "victim@example.com"}, wantReason: oidcEmailDroppedMismatch},
+		{name: "ignoring, userinfo-only email", ignore: true, mutate: func(c jwt.MapClaims) { delete(c, "email"); c["email_verified"] = false }, profile: map[string]any{"sub": "subject", "email": "victim@example.com", "email_verified": false}, wantReason: oidcEmailDroppedMismatch},
+		// Nothing but an email_verified false is ignored
+		{name: "ignoring, malformed string", ignore: true, mutate: func(c jwt.MapClaims) { c["email_verified"] = "yes" }, wantReason: oidcEmailDroppedMalformed},
+		{name: "ignoring, malformed null", ignore: true, mutate: func(c jwt.MapClaims) { c["email_verified"] = nil }, wantReason: oidcEmailDroppedMalformed},
+		// go-oidc refuses a userinfo email_verified that is not a boolean, so the login fails
+		{name: "ignoring, userinfo malformed", ignore: true, mutate: unverified, profile: map[string]any{"sub": "subject", "email_verified": 0}, wantError: true},
+		{name: "ignoring, xms_edov false", ignore: true, mutate: func(c jwt.MapClaims) { c["email_verified"] = false; c["xms_edov"] = false }, wantReason: oidcEmailDroppedFalse},
+		{name: "ignoring, userinfo xms_edov false", ignore: true, mutate: unverified, profile: map[string]any{"sub": "subject", "xms_edov": false}, wantReason: oidcEmailDroppedFalse},
 		{name: "wrong signature", foreignSignature: true, wantError: true},
 		{name: "unsigned token", algorithm: "none", wantError: true},
 		{name: "HMAC key from public JWKS", algorithm: "HS256", wantError: true},
@@ -137,6 +161,8 @@ func TestOIDCLoginValidation(t *testing.T) {
 			p, wantProvider := strict, "oidc_company"
 			if tc.trust {
 				p, wantProvider = trusting, "oidc_trusting"
+			} else if tc.ignore {
+				p, wantProvider = ignoring, "oidc_ignoring"
 			}
 			initial, err := p.BeginAuth("state")
 			if err != nil {
@@ -233,7 +259,7 @@ func TestOIDCDiscoveryIssuerMustMatchURL(t *testing.T) {
 	}))
 	defer ts.Close()
 	build := func(discoveryURL string) error {
-		_, err := newOIDCProvider("client", "secret", "https://app.example/cb", discoveryURL, nil, true, false)
+		_, err := newOIDCProvider("client", "secret", "https://app.example/cb", discoveryURL, nil, true, false, false)
 		return err
 	}
 	issuer = ts.URL

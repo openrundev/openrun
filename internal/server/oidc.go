@@ -34,6 +34,11 @@ type oidcProvider struct {
 	// token's email identifies the user when no source sends a verification
 	// claim (see FetchUser)
 	trustUnverifiedEmail bool
+	// ignoreEmailVerifiedFalse is the entry's ignore_email_verified_false:
+	// an email_verified false counts as no claim, from either source, and
+	// the ID token's email then identifies the user as it does under
+	// trustUnverifiedEmail (see FetchUser)
+	ignoreEmailVerifiedFalse bool
 }
 
 // oidcEmailDroppedKey is set in the user's RawData by FetchUser when the
@@ -92,9 +97,17 @@ func oidcEmailClaim(claims map[string]any, name string) oidcClaimVerdict {
 // set when the address belongs to the user's own tenant on a domain that
 // tenant has proven to own; Entra never sends email_verified, and the
 // tenant's assertion is accepted as sufficient for an organisation's own
-// IdP. Within a source a false or malformed value vetoes a true one
-func oidcEmailVerdict(claims map[string]any) oidcClaimVerdict {
+// IdP. Within a source a false or malformed value vetoes a true one.
+// ignoreFalse (ignore_email_verified_false) reads an email_verified false
+// as no claim, for an IdP whose false carries no information (Okta sends
+// it for every user of an app from the Okta Integration Network). It
+// covers that one value only: a malformed email_verified and an xms_edov
+// false still veto
+func oidcEmailVerdict(claims map[string]any, ignoreFalse bool) oidcClaimVerdict {
 	a, b := oidcEmailClaim(claims, "email_verified"), oidcEmailClaim(claims, "xms_edov")
+	if ignoreFalse && a == oidcVerdictFalse {
+		a = oidcVerdictAbsent
+	}
 	switch {
 	case a == oidcVerdictFalse || b == oidcVerdictFalse:
 		return oidcVerdictFalse
@@ -130,7 +143,7 @@ const oidcFetchTimeout = 30 * time.Second
 // provider (JWKS, token, userinfo): with allowPrivate false it refuses
 // private or local targets, since discovery_url is config:update settable
 // and the document names the other endpoints
-func newOIDCProvider(key, secret, callbackURL, discoveryURL string, scopes []string, allowPrivate, trustUnverifiedEmail bool) (*oidcProvider, error) {
+func newOIDCProvider(key, secret, callbackURL, discoveryURL string, scopes []string, allowPrivate, trustUnverifiedEmail, ignoreEmailVerifiedFalse bool) (*oidcProvider, error) {
 	client := ssoHTTPClient("OIDC provider", allowPrivate, oidcFetchTimeout)
 	resp, err := client.Get(discoveryURL)
 	if err != nil {
@@ -189,7 +202,7 @@ func newOIDCProvider(key, secret, callbackURL, discoveryURL string, scopes []str
 		name: "oidc", ctx: ctx, provider: provider,
 		verifier:             provider.Verifier(&oidc.Config{ClientID: key}),
 		config:               oauth2.Config{ClientID: key, ClientSecret: secret, RedirectURL: callbackURL, Endpoint: provider.Endpoint(), Scopes: scopes},
-		trustUnverifiedEmail: trustUnverifiedEmail,
+		trustUnverifiedEmail: trustUnverifiedEmail, ignoreEmailVerifiedFalse: ignoreEmailVerifiedFalse,
 	}, nil
 }
 
@@ -292,10 +305,12 @@ func (p *oidcProvider) FetchUser(session goth.Session) (goth.User, error) {
 	// the userinfo response) keeps its own verdict, taken before the
 	// userinfo claims are merged over the ID token's: a false from either
 	// vetoes before anything is accepted, so a userinfo true cannot
-	// overwrite an ID token false. The raw claims pass through as the IdP
-	// sent them; the decision is made here, not by rewriting them
+	// overwrite an ID token false. Under ignore_email_verified_false an
+	// email_verified false is no verdict at all, so it vetoes nothing. The
+	// raw claims pass through as the IdP sent them; the decision is made
+	// here, not by rewriting them
 	idEmail := stringClaim("email")
-	idVerdict := oidcEmailVerdict(claims)
+	idVerdict := oidcEmailVerdict(claims, p.ignoreEmailVerifiedFalse)
 	uiEmail, uiVerdict := idEmail, oidcVerdictAbsent // a userinfo verdict with no address applies to the record's address
 	if p.provider.UserInfoEndpoint() != "" {
 		info, err := p.provider.UserInfo(p.ctx, oauth2.StaticTokenSource(s.Token))
@@ -312,7 +327,7 @@ func (p *oidcProvider) FetchUser(session goth.Session) (goth.User, error) {
 		if value, present := profile["email"]; present {
 			uiEmail, _ = value.(string) // userinfo may update the address; a non-string one is no address
 		}
-		uiVerdict = oidcEmailVerdict(profile)
+		uiVerdict = oidcEmailVerdict(profile, p.ignoreEmailVerifiedFalse)
 		for key, value := range profile {
 			claims[key] = value
 		}
@@ -329,11 +344,13 @@ func (p *oidcProvider) FetchUser(session goth.Session) (goth.User, error) {
 		// the source that vouches names this address
 	case email != idEmail:
 		// userinfo supplied another address and nothing vouches for it;
-		// trust_unverified_email covers the signed ID token's email only
+		// trust_unverified_email and ignore_email_verified_false cover the
+		// signed ID token's email only
 		dropped = oidcEmailDroppedMismatch
-	case p.trustUnverifiedEmail:
-		// No source sent a verification claim at all, the signed ID token
-		// names the address, and the entry opts in (single-tenant IdP)
+	case p.trustUnverifiedEmail || p.ignoreEmailVerifiedFalse:
+		// No source sent a verification claim (or only an email_verified
+		// false the entry ignores), the signed ID token names the address,
+		// and the entry opts in (single-tenant IdP)
 	default:
 		dropped = oidcEmailDroppedAbsent
 	}

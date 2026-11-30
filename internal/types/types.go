@@ -1267,6 +1267,14 @@ type AuthConfig struct {
 	// still drops the email, and an address that only appears in, or
 	// differs in, the userinfo response is never trusted
 	TrustUnverifiedEmail bool `toml:"trust_unverified_email"`
+	// IgnoreEmailVerifiedFalse (oidc only) extends TrustUnverifiedEmail to
+	// an IdP that sends email_verified false for every user, whatever the
+	// user's real state (Okta, for apps from the Okta Integration Network):
+	// the false is read as no claim and the ID token's email is the user
+	// identity. A malformed claim and an xms_edov false still drop the
+	// email, as does an address that only appears in, or differs in, the
+	// userinfo response
+	IgnoreEmailVerifiedFalse bool `toml:"ignore_email_verified_false"`
 }
 
 // BuiltinAuthEntry is one [builtin_auth.<username>] entry of openrun.toml.
