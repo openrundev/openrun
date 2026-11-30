@@ -252,6 +252,14 @@ function copyCode(codeId, buttonElem) {
   .persona-card:hover .persona-title { background: linear-gradient(135deg, #00C200, #007700); -webkit-background-clip: text; background-clip: text; color: transparent; }
 </style>
 
+<div class="console-skin home-enterprise not-prose">
+<div>
+<h2>OpenRun Enterprise</h2>
+<p>Long term support releases with backported fixes, commercial support and a commercial license, for teams that run OpenRun in production. Built from the same open source code.</p>
+</div>
+<a class="ent-btn ent-btn-primary" href="{{< ref "enterprise" >}}">About Enterprise</a>
+</div>
+
 <div class="hx:mt-6 hx:mb-2 hx:max-w-4xl">
 <h2 class="hx:text-2xl hx:font-bold hx:tracking-tight"><a href="{{< ref "solutions" >}}">Who It's For</a></h2>
 </div>

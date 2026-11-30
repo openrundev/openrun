@@ -640,7 +640,7 @@ Beyond the built-in service types, OpenRun supports out-of-process binding provi
 - **Databricks:** SQL warehouses with Unity Catalog schema isolation. Databricks Lakebase needs no provider: it speaks the Postgres protocol and works with the built-in `postgres` binding.
 
 {{< callout type="info" >}}
-**License:** The OpenRun server and the built-in service types (Postgres, MySQL, SQLite, Redis and Valkey) are [Apache 2.0](https://github.com/openrundev/openrun/blob/main/LICENSE) licensed. The binding providers listed above are separate downloads and are not Apache 2.0 licensed. They are under the [PolyForm Free Trial License 1.0.0](https://polyformproject.org/licenses/free-trial/1.0.0), which permits evaluation use for less than 32 consecutive days. Use beyond the evaluation period requires a commercial license, email [contact@openrun.dev](mailto:contact@openrun.dev).
+**License:** The OpenRun server and the built-in service types (Postgres, MySQL, SQLite, Redis and Valkey) are [Apache 2.0](https://github.com/openrundev/openrun/blob/main/LICENSE) licensed. The binding providers listed above are separate downloads and are not Apache 2.0 licensed. They are under the [PolyForm Free Trial License 1.0.0](https://polyformproject.org/licenses/free-trial/1.0.0), which permits evaluation use for less than 32 consecutive days. Use beyond the evaluation period requires a commercial license, see [OpenRun Enterprise]({{< ref "/enterprise" >}}) or email [contact@openrun.dev](mailto:contact@openrun.dev).
 {{< /callout >}}
 
 Install a provider by name and version; the binary is downloaded from the provider releases (or a configured mirror), checksum-verified and registered:

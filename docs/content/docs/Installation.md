@@ -16,6 +16,8 @@ OpenRun can run as a self-hosted web app platform on a Linux VPS, private server
 | [Brew](#brew-install)                                 | macOS, Linux                         | `brew install openrun`                                    |
 | [Source](#install-from-source)                        | Any platform with the Go toolchain   | `go build -o $OPENRUN_HOME/bin/openrun ./cmd/openrun/`    |
 
+These commands install the open source release. For the long term support release with commercial support, see the [OpenRun Enterprise]({{< ref "/enterprise#install" >}}) install steps.
+
 ## Self-Hosted VPS Deployment
 
 A single-node VPS installation uses Docker or Podman to run application containers and requires no external control plane. OpenRun provides a PaaS-style workflow with Git-based deployments, application routing, automatic TLS, authentication and scale-to-zero on infrastructure you control.
