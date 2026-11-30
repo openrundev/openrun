@@ -279,6 +279,7 @@ The config details depend on the provider type. The `key` is generally the Clien
 | `auth0` | `domain` (required) | The Auth0 domain |
 | `oidc` | `discovery_url` (required) | The OIDC discovery document. For example, with Okta, use `https://YOURDOMAIN-admin.okta.com/.well-known/openid-configuration` |
 | `oidc` | `trust_unverified_email` (optional) | `true` makes the ID token's email the user identity when the IdP sends no `email_verified` claim at all. An explicit `false` still drops the email. For a single-tenant IdP whose admins own the email attribute only; see [Identity providers that do not send `email_verified`]({{< ref "#identity-providers-that-do-not-send-email_verified" >}}) |
+| `oidc` | `ignore_email_verified_false` (optional) | `true` treats `email_verified: false` as if the claim was not sent, and makes the ID token's email the user identity. It includes the behavior of `trust_unverified_email`. For a single-tenant IdP that sends `false` for every user, such as Okta for an app from the Okta Integration Network |
 
 {{<callout type="warning" >}}
 The first time a new provider is added, it is important to manually verify an app, to verify if the required authentication restrictions are in place. For example, with google, any valid google user can log in, including gmail.com accounts. The `hosted_domain` config has to be used to restrict this.
@@ -305,7 +306,7 @@ How OIDC logins are validated:
 
 - **Tokens:** ID token signatures are validated using the provider's `jwks_uri`, each login is bound to a nonce, and an S256 PKCE challenge is sent. The provider must return the login nonce in the ID token.
 - **Discovery:** the `discovery_url` must be the issuer's `/.well-known/openid-configuration` document, and the issuer it declares must match.
-- **Identity:** an email address is used as the OpenRun identity only when the IdP vouches for it: `email_verified` is `true` (a boolean, or the string `"true"` some providers send) in the ID token or in the UserInfo response for the address that response names, or Microsoft Entra ID's `xms_edov` claim is `true` (see below). The ID token and the UserInfo response each keep their own verdict: a `false` from either, or a value that is neither `true` nor `false`, drops the email even if the other says `true`. Otherwise the ID token's `sub` identifies the user as `<provider>:<sub>` and the dropped email is logged at login with the reason. Providers that send no verification claim therefore need RBAC grants for the subject or IdP groups instead of email-based grants, or `trust_unverified_email`. An email supplied by UserInfo must have its own verification claim if it differs from the ID token's email.
+- **Identity:** an email address is used as the OpenRun identity only when the IdP vouches for it: `email_verified` is `true` (a boolean, or the string `"true"` some providers send) in the ID token or in the UserInfo response for the address that response names, or Microsoft Entra ID's `xms_edov` claim is `true` (see below). The ID token and the UserInfo response each keep their own verdict: a `false` from either, or a value that is neither `true` nor `false`, drops the email even if the other says `true` (unless `ignore_email_verified_false` is set, see below). Otherwise the ID token's `sub` identifies the user as `<provider>:<sub>` and the dropped email is logged at login with the reason. Providers that send no verification claim therefore need RBAC grants for the subject or IdP groups instead of email-based grants, or `trust_unverified_email`. Providers that send `false` for every user need `ignore_email_verified_false`. An email supplied by UserInfo must have its own verification claim if it differs from the ID token's email.
 - **Addresses:** the discovery document, JWKS, token and userinfo endpoints must be on public addresses. An IdP on a private, loopback or link-local address is refused unless `security.sso_allow_private_hosts = true` is set in the static config (see [SAML]({{< ref "#saml" >}})).
 
 The `oidc` provider type is stricter than the named providers (`google`, `github`, ...): those are known IdPs whose email semantics are known (GitHub API emails are verified, Google sends `verified_email`, the `azuread` provider derives the email from the verified principal name), while `oidc` talks to an unknown IdP, so an address without a verification claim is not trusted by default.
@@ -322,12 +323,15 @@ Some IdPs never send the claim. Their users are identified by subject since v0.2
 | ADFS | The default issuance rules omit it | Add a custom issuance rule emitting `email_verified` with the value `true`, or set `trust_unverified_email = true` |
 | OneLogin | Off by default | Enable the `email_verified` claim on the app |
 
-**The claim is explicitly `false`.** The IdP says the address is not verified, usually because of its own federation defaults. OpenRun honors that, `trust_unverified_email` does not override it, and the fix is at the IdP:
+**The claim is explicitly `false`.** The IdP says the address is not verified, usually because of its own federation defaults. OpenRun honors that, `trust_unverified_email` does not override it, and the fix is at the IdP where one exists:
 
 | IdP | Why | Remedy |
 | :--- | :--- | :--- |
 | Keycloak, LDAP or brokered users | "Trust Email" defaults to off on the federation provider, and already-imported users keep `email_verified: false` | Enable Trust Email and re-sync the users, or set Email verified per user |
 | Amazon Cognito, federated users | Without an `email_verified` attribute mapping the attribute defaults to false | Map the IdP's verification attribute in the user pool |
+| Okta, apps from the Okta Integration Network (OIN) | Okta sends `false` for every user of an OIN app, whatever the user's state in Okta, and its OIN documentation says not to rely on the claim | Set `ignore_email_verified_false = true` on the auth entry (below) |
+
+A private Okta app integration (one created in the customer's own org, not installed from the OIN) sends the user's real verification status and needs no option.
 
 **Microsoft Entra ID: the `xms_edov` claim.** Entra sets `xms_edov` ("email domain owner verified") to `true` when the address belongs to the user's own tenant on a domain that tenant has proven to own. OpenRun accepts it as verification. This is a policy decision: OIDC's `email_verified` asserts that the user controlled the address, `xms_edov` asserts that the tenant owns the domain and assigned the address, which is the assurance that matters for an organisation's own IdP. The claim is emitted only when the `email` claim is also requested, and the portal's Token configuration page does not list it, so edit the app registration's Manifest (Microsoft Graph format):
 
@@ -344,8 +348,27 @@ The portal may warn that `xms_edov` is not recognised; the claim is documented i
 
 **`trust_unverified_email`.** When the IdP cannot be made to send a verification claim, this option on the `[auth.oidc_<name>]` entry makes the signed ID token's email the identity when neither the ID token nor the UserInfo response carries `email_verified` or `xms_edov`. An explicit `false` from either still drops the email, and an address that only appears in, or differs in, the UserInfo response is never trusted. The server logs a warning at every start while the option is on. Enable it only for a single-tenant IdP whose directory admins own the email attribute: on a multi-tenant or self-service IdP it lets a user log in as any address their IdP admin assigns. The option is refused on the named provider types.
 
+**`ignore_email_verified_false`.** Some IdPs send `email_verified: false` for every user, so the claim says nothing about the address. Okta does this for apps from the Okta Integration Network, and its OIN documentation tells integrators not to rely on the claim. This option on the `[auth.oidc_<name>]` entry treats an `email_verified: false` in the ID token or in the UserInfo response as if the claim was not sent, and then makes the signed ID token's email the identity. It includes the behavior of `trust_unverified_email`, so setting both is not needed.
+
+```toml
+[auth.oidc_oktaoin]
+key = "abcdefgh"
+secret = "mysecret"
+discovery_url = "https://CUSTOMERDOMAIN.okta.com/.well-known/openid-configuration"
+scopes = ["openid", "profile", "email"]
+ignore_email_verified_false = true
+```
+
+The other checks stay in place:
+
+- Only the signed ID token's email is trusted. An address that only appears in, or differs in, the UserInfo response is dropped unless UserInfo marks it `email_verified: true` itself.
+- A verification claim that is neither `true` nor `false` still drops the email.
+- An `xms_edov: false` from Microsoft Entra ID still drops the email.
+
+The server logs a warning at every start while the option is on. Enable it only for a single-tenant IdP whose directory admins own the email attribute. With the option on, the IdP's "not verified" statement is no longer honored, so on an IdP where users can set their own email address, a user can log in as any address. Do not use it to work around the Keycloak or Cognito cases above, where the IdP can be fixed. The option is refused on the named provider types.
+
 {{<callout type="warning" >}}
-**Switching from subject to email identities.** Adding `xms_edov` or enabling `trust_unverified_email` changes a user's identity at their next login from `<provider>:<sub>` to `<provider>:<email>`. That string is the RBAC user id, the `X-Openrun-User` header (and `X-Openrun-User-Stripped` without the prefix) and the audit log user. `X-Openrun-User-Id` carries the `sub` claim and `X-Openrun-User-Email` the bare address; the subject header does not change, and the email header is empty while the email is dropped. List both forms in grants during the switch, `"users": ["oidc_entra:abc123", "oidc_entra:alice@corp.example"]`, and remove the subject form once the login log stops reporting dropped emails. App data keyed on the subject identity can be re-keyed using the Starlark `UserSubject` value, which is the same before and after. A bare address in a grant never matches: the provider prefix is part of the identity.
+**Switching from subject to email identities.** Adding `xms_edov` or enabling `trust_unverified_email` or `ignore_email_verified_false` changes a user's identity at their next login from `<provider>:<sub>` to `<provider>:<email>`. That string is the RBAC user id, the `X-Openrun-User` header (and `X-Openrun-User-Stripped` without the prefix) and the audit log user. `X-Openrun-User-Id` carries the `sub` claim and `X-Openrun-User-Email` the bare address; the subject header does not change, and the email header is empty while the email is dropped. List both forms in grants during the switch, `"users": ["oidc_entra:abc123", "oidc_entra:alice@corp.example"]`, and remove the subject form once the login log stops reporting dropped emails. App data keyed on the subject identity can be re-keyed using the Starlark `UserSubject` value, which is the same before and after. A bare address in a grant never matches: the provider prefix is part of the identity.
 {{</callout>}}
 
 ## SAML

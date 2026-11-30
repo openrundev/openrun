@@ -190,6 +190,10 @@ func (s *OAuthManager) buildProvider(providerName string, auth types.AuthConfig,
 		// (emailVerifiedClaim), so the option would be silently meaningless
 		return nil, fmt.Errorf("trust_unverified_email is supported for oidc providers only, not for %s", providerName)
 	}
+	if auth.IgnoreEmailVerifiedFalse && providerType != "oidc" {
+		// The goth providers honor an explicit false with no way to opt out
+		return nil, fmt.Errorf("ignore_email_verified_false is supported for oidc providers only, not for %s", providerName)
+	}
 
 	var provider goth.Provider
 	switch providerType {
@@ -221,12 +225,15 @@ func (s *OAuthManager) buildProvider(providerName string, auth types.AuthConfig,
 		if auth.DiscoveryUrl == "" {
 			return nil, fmt.Errorf("discovery_url is required for OIDC provider")
 		}
-		op, err := newOIDCProvider(key, secret, callbackUrl, auth.DiscoveryUrl, scopes, ssoAllowPrivateHosts(s.config), auth.TrustUnverifiedEmail)
+		op, err := newOIDCProvider(key, secret, callbackUrl, auth.DiscoveryUrl, scopes, ssoAllowPrivateHosts(s.config), auth.TrustUnverifiedEmail, auth.IgnoreEmailVerifiedFalse)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create OIDC provider: %w", err)
 		}
-		if auth.TrustUnverifiedEmail {
-			// At every startup and config reload, so the setting is not forgotten
+		// At every startup and config reload, so the setting is not forgotten
+		if auth.IgnoreEmailVerifiedFalse {
+			s.Warn().Str("provider", providerName).Msg(
+				"provider trusts the ID token email even when the identity provider marks it unverified (ignore_email_verified_false): appropriate for a single-tenant IdP only")
+		} else if auth.TrustUnverifiedEmail {
 			s.Warn().Str("provider", providerName).Msg(
 				"provider trusts the ID token email without a verification claim (trust_unverified_email): appropriate for a single-tenant IdP only")
 		}
@@ -604,7 +611,7 @@ func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 	// otherwise a user on a permissive IdP could assert an arbitrary address
 	// (e.g. someone else's) and match RBAC grants for it. The OIDC adapter
 	// (oidc.go) applies the policy itself (per-source verdicts, xms_edov,
-	// trust_unverified_email) and its Email is final: its merged raw claims
+	// trust_unverified_email, ignore_email_verified_false) and its Email is final: its merged raw claims
 	// cannot be re-evaluated here, since a userinfo true overwrites an ID
 	// token false in them. The goth providers are gated on the claim here.
 	// An address that was dropped is logged with the adapter's reason: the
@@ -628,7 +635,8 @@ func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 				"For a single-tenant IdP set trust_unverified_email on the auth entry; for Microsoft Entra ID add the xms_edov optional claim to the app registration")
 		case oidcEmailDroppedFalse:
 			event.Msg("the identity provider marks the email as unverified: the user is identified by subject, grants keyed by the email will not match. " +
-				"Fix the verification status at the identity provider (Keycloak: Trust Email on the federation provider; Cognito: the email_verified attribute mapping)")
+				"Fix the verification status at the identity provider (Keycloak: Trust Email on the federation provider; Cognito: the email_verified attribute mapping). " +
+				"For a single-tenant IdP that marks every email unverified (Okta, for an Okta Integration Network app) set ignore_email_verified_false on the auth entry")
 		case oidcEmailDroppedMalformed:
 			event.Interface("email_verified", user.RawData["email_verified"]).Interface("xms_edov", user.RawData["xms_edov"]).Msg(
 				"the identity provider sent an email verification claim that is neither true nor false: the user is identified by subject, grants keyed by the email will not match")

@@ -30,6 +30,12 @@ func TestTrustUnverifiedEmailOIDCOnly(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "trust_unverified_email") || !strings.Contains(err.Error(), "google_corp") {
 		t.Fatalf("option accepted on a goth provider: %v", err)
 	}
+	// ignore_email_verified_false likewise: the goth providers have no such
+	// opt-out, so accepting it would leave the operator believing it applies
+	_, err = manager.buildProvider("okta_corp", types.AuthConfig{Key: "k", Secret: "s", OrgUrl: "https://corp.okta.com", IgnoreEmailVerifiedFalse: true}, "https://app.example")
+	if err == nil || !strings.Contains(err.Error(), "ignore_email_verified_false") || !strings.Contains(err.Error(), "okta_corp") {
+		t.Fatalf("option accepted on a goth provider: %v", err)
+	}
 }
 
 // The login callback takes the OIDC adapter's email decision as final and
