@@ -276,7 +276,8 @@ update-go: ## Update the Go version in all modules and Actions workflows; args: 
 #
 #   make next-version                       print the next server version
 #   make release [<version>] [<helm_version>]
-#                                           tag + push the server, then create
+#                                           commit the changelog section, tag
+#                                           + push the server, then create
 #                                           the Helm chart release commit; the
 #                                           chart version defaults to the
 #                                           server version
@@ -286,6 +287,12 @@ update-go: ## Update the Go version in all modules and Actions workflows; args: 
 #                                           provider + Helm chart commit
 #   make -C ../bindings release <sdk_version> <bindings_version> PUSH=1
 #                                           binding providers only
+#
+# A server release turns the [Unreleased] section of CHANGELOG.md into the
+# section of the new version ("## [v<version>] - <UTC date>") in a commit of
+# its own, which is the commit that gets tagged and is pushed to main with
+# the tag. The release fails before changing anything if [Unreleased] has no
+# entries. The docs build generates the Tip changelog page from the file.
 #
 # Every repo that gets tagged must be on a clean main synchronized with
 # origin/main. The Helm chart commit is never pushed automatically: its
@@ -433,6 +440,36 @@ require_tip_ancestry() {
     return 1
   fi
 }
+# require_tip_changelog <version>: CHANGELOG.md has entries under its one
+# [Unreleased] heading and no section for the version yet
+require_tip_changelog() {
+  if [[ "$$(grep -c '^## \[Unreleased\]' CHANGELOG.md)" != "1" ]]; then
+    echo "Error: CHANGELOG.md must have exactly one '## [Unreleased]' heading" >&2
+    return 1
+  fi
+  if [[ -z "$$(awk '/^## \[/ { inside = ($$0 ~ /^## \[Unreleased\]/); next } inside && NF' CHANGELOG.md)" ]]; then
+    echo "Error: CHANGELOG.md has no entries under [Unreleased], add the changes of this release there" >&2
+    return 1
+  fi
+  if grep -q -F -e "## [v$$1]" CHANGELOG.md; then
+    echo "Error: CHANGELOG.md already has a section for v$$1" >&2
+    return 1
+  fi
+}
+# tip_changelog_commit <version>: the [Unreleased] section of CHANGELOG.md
+# becomes the section of this release, dated today (UTC) like the version. It
+# is committed on its own (not pushed), that commit is the one to tag
+tip_changelog_commit() {
+  local today
+  today="$$(date -u +%Y-%m-%d)"
+  awk -v tag="v$$1" -v today="$$today" '
+    /^## \[Unreleased\]/ { print; print ""; print "## [" tag "] - " today; next }
+    { print }
+  ' CHANGELOG.md > CHANGELOG.md.tmp
+  mv CHANGELOG.md.tmp CHANGELOG.md
+  git add CHANGELOG.md
+  git commit -q -m "Changelog for v$$1"
+}
 # tip_tag <version>: create the annotated Tip tag for HEAD, the tag message
 # records the release metadata
 tip_tag() {
@@ -512,7 +549,7 @@ release-sdk: ## Tag and push the pkg/binding and pkg/plugin SDK modules; args: <
 > git push --atomic origin "pkg/binding/v$$version" "pkg/plugin/v$$version"
 > echo "Pushed pkg/binding/v$$version and pkg/plugin/v$$version; consumers can now require them"
 
-release: ## Tag and push the OpenRun server (Tip channel), then create the Helm chart release commit; args: [<version>, default computed] [<helm_version>, default <version>]
+release: ## Release the OpenRun server (Tip channel): commit its CHANGELOG.md section, tag, push, then create the Helm chart release commit; args: [<version>, default computed] [<helm_version>, default <version>]
 > @$(RELEASE_SH)
 > require_release_ready .
 > require_tip_channel
@@ -522,9 +559,13 @@ release: ## Tag and push the OpenRun server (Tip channel), then create the Helm 
 > require_tip_ancestry
 > require_no_tag . "v$$version"
 > require_no_tag ../openrun-helm-charts "openrun-$$helm_version"
+> require_tip_changelog "$$version"
+> # The changelog commit is the one which gets tagged, it goes to main in
+> # the same push as the tag
+> tip_changelog_commit "$$version"
 > tip_tag "$$version"
-> git push origin "v$$version"
-> echo "Tagged and pushed Tip release v$$version"
+> git push --atomic origin HEAD:main "v$$version"
+> echo "Committed the changelog, tagged and pushed Tip release v$$version"
 > helm_chart_commit "$$helm_version" "$$version"
 
 fullrelease: ## Release everything: SDKs, server (Tip channel), every binding provider, Helm chart commit; args: <sdk_version> <bindings_version> [<version>, default computed]
@@ -538,6 +579,7 @@ fullrelease: ## Release everything: SDKs, server (Tip channel), every binding pr
 > for tag in "v$$version" "pkg/binding/v$$sdk_version" "pkg/plugin/v$$sdk_version"; do require_no_tag . "$$tag"; done
 > for module in $$($(RELEASE_MAKE) --no-print-directory -s -C ../bindings modules); do require_no_tag ../bindings "$$module/v$$bindings_version"; done
 > require_no_tag ../openrun-helm-charts "openrun-$$version"
+> require_tip_changelog "$$version"
 > if grep -q "^version: $$version$$" ../openrun-helm-charts/charts/openrun/Chart.yaml; then
 >   echo "Error: Chart.yaml is already at $$version but tag openrun-$$version does not exist; finish that chart release first"
 >   exit 1
@@ -549,6 +591,7 @@ fullrelease: ## Release everything: SDKs, server (Tip channel), every binding pr
 >   git add go.mod
 >   git commit -q -m "Pin SDK modules to v$$sdk_version for release"
 > fi
+> tip_changelog_commit "$$version"
 > # Server and SDK tags go out in one push; the bindings release below runs
 > # go mod tidy against the published pkg/binding tag.
 > tip_tag "$$version"

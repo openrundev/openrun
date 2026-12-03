@@ -7,6 +7,9 @@ This project uses a date based versioning system for tip releases.
 
 ## [Unreleased]
 
+### Added
+- Update python-flask appspec worker count to 1
+
 ## [v1.2612.30] - 2026-12-02
 
 ### Added
