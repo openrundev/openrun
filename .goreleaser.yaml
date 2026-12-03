@@ -9,7 +9,10 @@ project_name: openrun
 #   pro: openrun-pro packages and image, PolyForm Free Trial
 env:
   - CHANNEL={{ trim (readFile "internal/types/CHANNEL") }}
-  # false for a patch release of an older line, see the brews section
+  # false when a higher version of the channel is already released: a patch
+  # release of an older Pro line, or an older release that is run again. Such
+  # a release does not move the things that hold one version, the Homebrew
+  # formula, the GitHub latest release and the latest image tag
   - LATEST={{ envOrDefault "OPENRUN_LATEST" "true" }}
   - PKG={{ if eq (trim (readFile "internal/types/CHANNEL")) "pro" }}openrun-pro{{ else }}openrun{{ end }}
   - LICENSE_ID={{ if eq (trim (readFile "internal/types/CHANNEL")) "pro" }}LicenseRef-PolyForm-Free-Trial-1.0.0{{ else }}Apache-2.0{{ end }}
@@ -20,8 +23,9 @@ release:
     name: openrun
   name_template: '{{ if eq .Env.CHANNEL "pro" }}OpenRun Pro {{ .Version }}{{ else }}Release {{ .Tag }}{{ end }}'
   # A Pro release never becomes the GitHub latest release, the installers
-  # resolve the latest Tip release through it
-  make_latest: '{{ eq .Env.CHANNEL "tip" }}'
+  # resolve the latest Tip release through it. Neither does an older Tip
+  # release that is run again
+  make_latest: '{{ and (eq .Env.CHANNEL "tip") (eq .Env.LATEST "true") }}'
   draft: false
   prerelease: "auto"
   # Shown above the generated commit list in the GitHub release notes
@@ -237,8 +241,8 @@ dockers_v2:
     tags:
       - "{{ .Version }}" # e.g. 1.2.3
       - "sha-{{ .ShortCommit }}"
-      # latest is only moved by Tip releases, an empty tag is skipped
-      - '{{ if eq .Env.CHANNEL "tip" }}latest{{ end }}'
+      # latest is only moved by the highest Tip release, an empty tag is skipped
+      - '{{ if and (eq .Env.CHANNEL "tip") (eq .Env.LATEST "true") }}latest{{ end }}'
     labels:
       "org.opencontainers.image.title": "{{ .Env.PKG }}"
       "org.opencontainers.image.description": "OpenRun: Declarative Web App Deployment"

@@ -1,25 +1,61 @@
 name: govulncheck
 on:
   push:
+    # Not for tags: a release tag is on a commit of one of these branches
+    branches:
+      - main
+      - "pro-[0-9]+.[0-9]+"
     paths-ignore:
       - "docs/**"
       - "ui/**"
+      # changelog only commits, every release makes one
+      - "CHANGELOG*.md"
   pull_request:
     paths-ignore:
       - "docs/**"
       - "ui/**"
+      - "CHANGELOG*.md"
   schedule: # daily at 16:22 UTC
     - cron: '22 16 * * *'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  # A schedule only runs on main, so the daily run checks main and every
+  # pro-X.Y maintenance branch. The other events check the ref they are for
+  refs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      refs: ${{ steps.refs.outputs.refs }}
+    steps:
+      - name: List the branches to check
+        id: refs
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+        run: |
+          refs='[""]'
+          if [[ "$EVENT_NAME" == "schedule" ]]; then
+            heads=$(git ls-remote --heads "$REPO_URL" 'refs/heads/pro-*')
+            refs=$({ echo main; sed 's|.*refs/heads/||' <<<"$heads" | grep -E '^pro-[0-9]+\.[0-9]+$' || true; } | jq -R . | jq -sc .)
+          fi
+          echo "refs=$refs" | tee -a "$GITHUB_OUTPUT"
+
   govulncheck:
+    needs: refs
+    name: ${{ matrix.ref && format('govulncheck ({0})', matrix.ref) || 'govulncheck' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ${{ fromJSON(needs.refs.outputs.refs) }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
+          ref: ${{ matrix.ref }}
           persist-credentials: false
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6
         with:

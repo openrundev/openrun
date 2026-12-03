@@ -8,6 +8,8 @@ on:
     paths-ignore:
       - "docs/**"
       - "ui/**"
+      # changelog only commits, every release makes one
+      - "CHANGELOG*.md"
   merge_group:
     branches:
       - "main"
