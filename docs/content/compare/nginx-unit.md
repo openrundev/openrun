@@ -68,7 +68,7 @@ Comparison last verified on November 9, 2026 against the [NGINX Unit documentati
 
 ### Actively Maintained
 
-A web app server parses untrusted HTTP requests and terminates TLS. Unit's own README says security vulnerabilities may go unaddressed now that the repository is archived, and its language modules will not be updated for new runtime versions. OpenRun is under active development, with regular releases and a [changelog](https://github.com/openrundev/openrun/blob/main/CHANGELOG.md).
+A web app server parses untrusted HTTP requests and terminates TLS. Unit's own README says security vulnerabilities may go unaddressed now that the repository is archived, and its language modules will not be updated for new runtime versions. OpenRun is under active development, with regular releases and a [changelog]({{< relref "/changelog" >}}).
 
 ### Deployment from Git, Not Just a Runtime
 

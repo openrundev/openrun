@@ -12,8 +12,15 @@
 #
 # internal/types/CHANNEL is the source of truth for the channel of a source
 # tree, the tag shape is only used to validate it. A Pro branch differs from
-# main in three files that main never changes: internal/types/CHANNEL (pro),
-# deploy/PRO_BASE (where the branch was cut) and LICENSE.
+# main in four files that main never changes: internal/types/CHANNEL (pro),
+# deploy/PRO_BASE (where the branch was cut), LICENSE and
+# CHANGELOG-pro-X.Y.md.
+#
+# CHANGELOG-pro-X.Y.md holds the release notes of a Pro line. A change brought
+# to the branch adds its entry under [Unreleased] there, pro-release turns
+# that section into the section of the release and copies the released
+# sections to docs/content/changelog/pro-X.Y.md on main, which the public docs
+# are built from. The pages in that directory are the list of Pro lines.
 #
 # Usage: deploy/release_channel.sh <command> [args]
 #   channel                 print the channel of this source tree
@@ -27,8 +34,18 @@
 #                           commit and create its overlay commit (not pushed)
 #   pro-next [<version>]    print the next Pro version for this pro-X.Y
 #                           branch, or validate the one given. Tags nothing
-#   pro-release [<version>] tag the next Pro version on this pro-X.Y branch
-#                           and push the tag. RELEASE_NO_PUSH=1 skips the push
+#   pro-release [<version>] release the next Pro version from this pro-X.Y
+#                           branch: commit the [Unreleased] section of
+#                           CHANGELOG-pro-X.Y.md as the section of the
+#                           version, tag that commit, push the branch and the
+#                           tag, then run pro-changelog-publish.
+#                           RELEASE_NO_PUSH=1 stops after the tag
+#   pro-changelog-publish   write the released sections of this branch's
+#                           CHANGELOG-pro-X.Y.md to its docs page on main,
+#                           commit and push main. Does nothing when the page
+#                           is up to date
+#   tip-changelog-page      write docs/content/changelog/tip.md from
+#                           CHANGELOG.md, the docs build runs this
 #
 # Environment:
 #   MAIN_REF   ref of the Tip branch, default origin/main
@@ -41,6 +58,8 @@ cd "$REPO_ROOT"
 CHANNEL_FILE=internal/types/CHANNEL
 PRO_BASE_FILE=deploy/PRO_BASE
 PRO_LICENSE_FILE=deploy/pro/pro.txt
+DOCS_CHANGELOG_DIR=docs/content/changelog
+DOCS_EDIT_URL=https://github.com/openrundev/openrun/edit
 MAIN_REF=${MAIN_REF:-origin/main}
 LICENSE_TIP="Apache-2.0"
 LICENSE_PRO="LicenseRef-PolyForm-Free-Trial-1.0.0"
@@ -192,6 +211,37 @@ pro_previous_tag() {
     echo "$previous"
 }
 
+# pro_changelog_file <X.Y>: the release notes file of a Pro line
+pro_changelog_file() {
+    echo "CHANGELOG-pro-$1.md"
+}
+
+# changelog_unreleased <file>: the non blank lines of the [Unreleased] section
+changelog_unreleased() {
+    awk '/^## \[/ { inside = ($0 ~ /^## \[Unreleased\]/); next } inside && NF' "$1"
+}
+
+# changelog_sections <file> <yes|no>: the version sections of a changelog as
+# the body of a docs page, with or without the [Unreleased] section. The
+# brackets of the section headings are dropped, without link definitions they
+# would be shown as they are
+changelog_sections() {
+    awk -v unreleased="$2" '
+        /^## \[/ {
+            show = (unreleased == "yes" || $0 !~ /^## \[Unreleased\]/)
+            sub(/^## \[/, "## ")
+            sub(/\]/, "")
+        }
+        show { print }
+    ' "$1"
+}
+
+# require_pro_changelog <file>: the file exists and has one [Unreleased] section
+require_pro_changelog() {
+    [[ -f "$1" ]] || die "$1 is missing, a Pro branch keeps its release notes there"
+    [[ "$(grep -c '^## \[Unreleased\]' "$1")" == "1" ]] || die "$1 must have exactly one '## [Unreleased]' heading"
+}
+
 cmd_channel() {
     read_channel
 }
@@ -223,6 +273,9 @@ cmd_ci_env() {
         require_ref "origin/pro-$line" "branch origin/pro-$line not found"
         require_ancestor "$head" "origin/pro-$line" "the release commit is not on the pro-$line branch"
         previous=$(pro_previous_tag "$tag" "$base_tag" "$head")
+        # pro-release writes the section, a tag made by hand does not have it
+        grep -q -F -e "## [$tag] - " "$(pro_changelog_file "$line")" 2>/dev/null ||
+            die "$(pro_changelog_file "$line") has no section for $tag, Pro releases are made with gmake release-pro"
         package=openrun-pro
         license=$LICENSE_PRO
         highest=$(server_tags | while read -r other; do
@@ -287,7 +340,7 @@ cmd_goreleaser_config() {
 }
 
 cmd_pro_branch() {
-    local line="${1:-}" branch base_commit base_tag
+    local line="${1:-}" branch base_commit base_tag changelog
     [[ "$line" =~ $line_re ]] || die "pro-branch needs the maintenance line as MAJOR.MINOR with the minor from 0 to 999, e.g. 1.3"
     branch="pro-$line"
     require_clean
@@ -314,7 +367,19 @@ tag=$base_tag
 commit=$base_commit
 EOF
     cp "$PRO_LICENSE_FILE" LICENSE
-    git add "$CHANNEL_FILE" "$PRO_BASE_FILE" LICENSE
+    changelog=$(pro_changelog_file "$line")
+    cat >"$changelog" <<EOF
+# OpenRun Pro $line changelog
+
+Changes in the OpenRun Pro $line releases are documented in this file. The
+$line line was branched from the Tip release $base_tag, the changes up to that
+release are in CHANGELOG.md.
+
+## [Unreleased]
+
+- First release of the Pro $line line, based on the Tip release $base_tag.
+EOF
+    git add "$CHANNEL_FILE" "$PRO_BASE_FILE" LICENSE "$changelog"
     git commit -q -m "Pro $line branch overlay, based on $base_tag"
     echo "Created branch $branch from $base_tag (${base_commit:0:12}) with the Pro overlay commit, not pushed."
     echo "Publish it with: git push -u origin $branch"
@@ -346,7 +411,7 @@ cmd_pro_next() {
 }
 
 cmd_pro_release() {
-    local branch upstream
+    local branch upstream changelog today
     require_clean
     branch=$(git branch --show-current)
     git fetch --quiet --prune --tags origin
@@ -356,6 +421,26 @@ cmd_pro_release() {
     if git rev-parse -q --verify "refs/tags/v$pro_version" >/dev/null; then
         die "tag v$pro_version already exists"
     fi
+
+    # The [Unreleased] section becomes the section of this release, in a
+    # commit of its own which is the one that gets tagged
+    changelog=$(pro_changelog_file "$pro_line")
+    require_pro_changelog "$changelog"
+    [[ -n "$(changelog_unreleased "$changelog")" ]] ||
+        die "$changelog has no entries under [Unreleased], add the changes of this release there"
+    if grep -q -F -e "## [v$pro_version]" "$changelog"; then
+        die "$changelog already has a section for v$pro_version"
+    fi
+    today=$(date +%Y-%m-%d)
+    awk -v tag="v$pro_version" -v today="$today" '
+        /^## \[Unreleased\]/ { print; print ""; print "## [" tag "] - " today; next }
+        { print }
+    ' "$changelog" >"$changelog.tmp"
+    mv "$changelog.tmp" "$changelog"
+    git add "$changelog"
+    git commit -q -m "Changelog for Pro v$pro_version"
+    pro_commit=$(git rev-parse HEAD)
+
     upstream=$(upstream_tip_tag "$pro_commit")
     # Base is where the branch was cut from main and never changes for a
     # line. Upstream is the newest Tip release merged into this release
@@ -364,11 +449,128 @@ cmd_pro_release() {
         -m "License: $LICENSE_PRO" -m "Base: $pro_base_tag" -m "Upstream: $upstream" \
         -m "Previous: $pro_previous"
     if [[ -n "${RELEASE_NO_PUSH:-}" ]]; then
-        echo "Tagged Pro release v$pro_version (not pushed, RELEASE_NO_PUSH is set)"
+        echo "Committed the changelog and tagged Pro release v$pro_version (not pushed, RELEASE_NO_PUSH is set)"
+        echo "Publish it with: git push --atomic origin $branch v$pro_version && gmake pro-changelog-publish"
         return
     fi
-    git push origin "v$pro_version"
+    # The release workflow needs the tagged commit to be on origin/pro-X.Y
+    git push --atomic origin "$branch" "v$pro_version"
     echo "Tagged and pushed Pro release v$pro_version"
+    # The release is out at this point, a failure here leaves only the docs behind
+    if ! "$REPO_ROOT/deploy/release_channel.sh" pro-changelog-publish; then
+        echo "Warning: v$pro_version is released but its changelog page was not published, run: gmake pro-changelog-publish" >&2
+    fi
+}
+
+# pro_page <X.Y> <base_tag> <changelog> <existing page or empty>: print the
+# docs page of a Pro line. The front matter of an existing page is kept, so
+# that a title or weight changed on main survives the next release
+pro_page() {
+    local line="$1" major minor
+    if [[ -n "$4" ]]; then
+        awk 'NR == 1 && $0 != "---" { exit } { print } NR > 1 && $0 == "---" { exit }' "$4"
+    else
+        major=${line%.*}
+        minor=${line#*.}
+        cat <<EOF
+---
+# The text below the front matter is generated from $3 on the pro-$line
+# branch by gmake release-pro, changes to it are overwritten. The front matter
+# is kept
+title: "OpenRun Pro $line changelog"
+linkTitle: "Pro $line"
+description: "Changes in each release of the OpenRun Pro $line line."
+summary: "Releases of the Pro $line line."
+weight: $((1000000 - major * 1000 - minor))
+editURL: "$DOCS_EDIT_URL/pro-$line/$3"
+---
+EOF
+    fi
+    cat <<EOF
+
+Changes in each release of the OpenRun Pro $line line.
+
+EOF
+    changelog_sections "$3" no
+    cat <<EOF
+
+## Earlier changes
+
+The Pro $line line was branched from the Tip release $2. Changes up to that release are in the [Tip changelog](../tip/).
+EOF
+}
+
+cmd_pro_changelog_publish() {
+    local branch line changelog base_tag main_branch tmp tree page existing attempt
+    branch=$(git branch --show-current)
+    [[ "$branch" == pro-* ]] || die "pro-changelog-publish is run on a pro-X.Y branch, this is '$branch'"
+    line="${branch#pro-}"
+    [[ "$line" =~ $line_re ]] || die "branch '$branch' is not named pro-MAJOR.MINOR"
+    [[ "$MAIN_REF" == origin/* ]] || die "MAIN_REF has to be a branch of origin to publish the changelog, found '$MAIN_REF'"
+    main_branch="${MAIN_REF#origin/}"
+    changelog=$(pro_changelog_file "$line")
+    require_pro_changelog "$changelog"
+    git diff --quiet HEAD -- "$changelog" || die "$changelog has uncommitted changes"
+    base_tag=$(pro_base tag)
+
+    tmp=$(mktemp -d)
+    tree="$tmp/main"
+    # shellcheck disable=SC2064
+    trap "git worktree remove --force '$tree' 2>/dev/null || true; rm -rf '$tmp'" EXIT
+    # main can move between the fetch and the push
+    for attempt in 1 2 3; do
+        git fetch --quiet origin "$main_branch"
+        git worktree add --quiet --detach "$tree" "$MAIN_REF"
+        page="$tree/$DOCS_CHANGELOG_DIR/pro-$line.md"
+        existing=""
+        if [[ -f "$page" ]]; then
+            existing="$tmp/existing.md"
+            cp "$page" "$existing"
+        fi
+        mkdir -p "$(dirname "$page")"
+        pro_page "$line" "$base_tag" "$changelog" "$existing" >"$page"
+        if [[ -z "$(git -C "$tree" status --porcelain -- "$DOCS_CHANGELOG_DIR")" ]]; then
+            echo "The Pro $line changelog page on $main_branch is up to date"
+            return
+        fi
+        git -C "$tree" add "$DOCS_CHANGELOG_DIR/pro-$line.md"
+        git -C "$tree" commit -q -m "Pro $line changelog page"
+        if git -C "$tree" push --quiet origin "HEAD:refs/heads/$main_branch"; then
+            echo "Published the Pro $line changelog page to $main_branch, the docs build picks it up"
+            return
+        fi
+        echo "Push to $main_branch failed (attempt $attempt), retrying on the new $main_branch" >&2
+        git worktree remove --force "$tree"
+    done
+    die "could not push the Pro $line changelog page to $main_branch"
+}
+
+cmd_tip_changelog_page() {
+    local page="$DOCS_CHANGELOG_DIR/tip.md" unreleased=no
+    [[ -f CHANGELOG.md ]] || die "CHANGELOG.md is missing"
+    # An empty [Unreleased] section is left out
+    if [[ -n "$(changelog_unreleased CHANGELOG.md)" ]]; then
+        unreleased=yes
+    fi
+    mkdir -p "$DOCS_CHANGELOG_DIR"
+    {
+        cat <<EOF
+---
+# Generated from CHANGELOG.md by deploy/release_channel.sh tip-changelog-page
+title: "OpenRun Tip changelog"
+linkTitle: "Tip"
+description: "Changes in each Tip release of OpenRun, the open source release channel."
+summary: "Releases from main, the open source channel."
+weight: 1
+editURL: "$DOCS_EDIT_URL/main/CHANGELOG.md"
+---
+
+Changes in each Tip release of OpenRun. Tip releases are made from \`main\` and use date based versions. Changes under Unreleased are on \`main\` and not in a release yet.
+
+EOF
+        changelog_sections CHANGELOG.md "$unreleased"
+    } >"$page"
+    echo "Wrote $page"
 }
 
 command="${1:-}"
@@ -380,5 +582,7 @@ goreleaser-config) cmd_goreleaser_config "$@" ;;
 pro-branch) cmd_pro_branch "$@" ;;
 pro-next) cmd_pro_next "$@" ;;
 pro-release) cmd_pro_release "$@" ;;
-*) die "usage: $0 channel | ci-env <tag> | goreleaser-config <out> | pro-branch <X.Y> | pro-next [<version>] | pro-release [<version>]" ;;
+pro-changelog-publish) cmd_pro_changelog_publish ;;
+tip-changelog-page) cmd_tip_changelog_page ;;
+*) die "usage: $0 channel | ci-env <tag> | goreleaser-config <out> | pro-branch <X.Y> | pro-next [<version>] | pro-release [<version>] | pro-changelog-publish | tip-changelog-page" ;;
 esac

@@ -1,0 +1,8 @@
+{{- /* Lists the pages of the section the shortcode is used in: the Tip
+changelog and one page per Pro line. The Pro pages are added by gmake
+release-pro, so there is no list of lines to maintain. */ -}}
+<ul>
+  {{- range .Page.RegularPages.ByWeight }}
+  <li><a href="{{ .RelPermalink }}">{{ .LinkTitle }}</a>{{ with .Params.summary }}: {{ . }}{{ end }}</li>
+  {{- end }}
+</ul>

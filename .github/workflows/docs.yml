@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "docs/**"
+      - "CHANGELOG.md"
+      - "deploy/release_channel.sh"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
   workflow_call:
@@ -38,6 +40,11 @@ jobs:
         with:
           hugo-version: "0.148.2"
           extended: true
+
+      # The Tip changelog page is generated from CHANGELOG.md. The Pro pages
+      # are committed under docs/content/changelog by gmake release-pro
+      - name: Generate the Tip changelog page
+        run: deploy/release_channel.sh tip-changelog-page
 
       - name: Build
         working-directory: docs
