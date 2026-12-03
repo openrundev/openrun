@@ -834,6 +834,15 @@ type HttpsConfig struct {
 	StorageLocation     string   `toml:"storage_location"`
 	CertLocation        string   `toml:"cert_location"`
 	DisableClientCerts  bool     `toml:"disable_client_certs"`
+
+	// ACMEKeyType is the key type for certificates obtained through ACME:
+	// p384 (default), p256 (the default of earlier versions), rsa4096 or
+	// rsa2048
+	ACMEKeyType string `toml:"acme_key_type"`
+	// StrictKeyExchange limits the TLS key exchanges to the ML-KEM hybrids,
+	// ML-KEM, P-384 and P-521. Clients which support only X25519 or P-256
+	// fail the handshake. The default (false) accepts those clients
+	StrictKeyExchange bool `toml:"strict_key_exchange"`
 }
 
 // SecurityConfig is the security related configuration
