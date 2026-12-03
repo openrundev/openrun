@@ -213,6 +213,12 @@ parent = "more"
 weight = 4
 
 [[menu.main]]
+name = "Changelog"
+pageRef = "/changelog/"
+parent = "more"
+weight = 7
+
+[[menu.main]]
 name = "Console UI Tour"
 pageRef = "/console-tour/"
 parent = "more"

@@ -27,6 +27,7 @@
 /docs/public/
 /docs/.hugo_build.lock
 /docs/designs/
+/docs/content/changelog/tip.md
 /tests/kube_bindings/
 /tests/kube_plugins/
 /tests/sc_app/

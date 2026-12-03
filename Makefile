@@ -68,7 +68,7 @@ ifeq ($(origin .RECIPEPREFIX), undefined)
 endif
 .RECIPEPREFIX = >
 
-.PHONY: help test unit int testui testconsole covtest covtest-parallel covbuild covunit covint covui covclient covreport next-version pro-branch next-pro-version release-pro release-sdk release fullrelease update-dep update-go int_single lint verify build-linux image tags docs-screenshots
+.PHONY: help test unit int testui testconsole covtest covtest-parallel covbuild covunit covint covui covclient covreport next-version pro-branch next-pro-version release-pro pro-changelog-publish release-sdk release fullrelease update-dep update-go int_single lint verify build-linux image tags docs-screenshots
 
 help: ## Display this help section
 > @awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "\033[36m%-38s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -496,8 +496,11 @@ pro-branch: ## Cut a Pro maintenance branch pro-<line> from main with its overla
 next-pro-version: ## Print the Pro version the next release of this pro-X.Y branch would get, tags nothing; args: [<version> to validate]
 > @deploy/release_channel.sh pro-next "$(INPUT)"
 
-release-pro: ## Tag and push the next Pro release from this pro-X.Y branch; args: [<version>, default computed], RELEASE_NO_PUSH=1 to only tag
+release-pro: ## Release the next Pro version from this pro-X.Y branch: commit its changelog section, tag, push, publish the changelog page to main; args: [<version>, default computed], RELEASE_NO_PUSH=1 to only commit and tag
 > @deploy/release_channel.sh pro-release "$(INPUT)"
+
+pro-changelog-publish: ## Copy the released sections of this pro-X.Y branch's changelog to its docs page on main and push main, release-pro runs this
+> @deploy/release_channel.sh pro-changelog-publish
 
 release-sdk: ## Tag and push the pkg/binding and pkg/plugin SDK modules; args: <version>
 > @$(RELEASE_SH)
