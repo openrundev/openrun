@@ -6,6 +6,11 @@ release are in CHANGELOG.md.
 
 ## [Unreleased]
 
+## [v1.1.3] - 2026-12-02
+
+### Added
+- New appspecs added in appspecs repo
+
 ## [v1.1.2] - 2026-11-30
 
 ### Added
