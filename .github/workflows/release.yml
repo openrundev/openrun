@@ -175,14 +175,35 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
+          # all tags and branches, for the check below
+          fetch-depth: 0
           persist-credentials: false
+      # OBS holds one version of the package. An older release whose OBS job
+      # is run again after a newer release must not put the old version back.
+      # This is checked here and not taken from the goreleaser job, whose
+      # outputs are the old ones when only this job is run again
+      - name: Check that this is the latest Tip release
+        id: latest
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          deploy/release_channel.sh ci-env "$TAG" > "$RUNNER_TEMP/release.env"
+          cat "$RUNNER_TEMP/release.env"
+          cat "$RUNNER_TEMP/release.env" >> "$GITHUB_OUTPUT"
+          if ! grep -q -x -F -e "OPENRUN_LATEST=true" "$RUNNER_TEMP/release.env"; then
+            echo "::notice::$TAG is not the latest Tip release, the OBS package is not updated"
+          fi
       - name: Set up Go
+        if: steps.latest.outputs.OPENRUN_LATEST == 'true'
         uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6
         with:
           go-version: "1.27.4"
       - name: Install osc
+        if: steps.latest.outputs.OPENRUN_LATEST == 'true'
         run: pipx install 'osc==1.27.3'
       - name: Configure osc credentials
+        if: steps.latest.outputs.OPENRUN_LATEST == 'true'
         env:
           # build.opensuse.org account, set in the repo's Actions secrets
           OBS_USERNAME: ${{ secrets.OBS_USERNAME }}
@@ -200,6 +221,7 @@ jobs:
           EOF
           chmod 600 ~/.config/osc/oscrc
       - name: Update OBS package
+        if: steps.latest.outputs.OPENRUN_LATEST == 'true'
         env:
           TAG: ${{ github.ref_name }}
         run: VERSION="${TAG#v}" deploy/obs/update_obs.sh
