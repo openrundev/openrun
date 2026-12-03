@@ -12,6 +12,11 @@ editURL: "https://github.com/openrundev/openrun/edit/pro-1.1/CHANGELOG-pro-1.1.m
 
 Changes in each release of the OpenRun Pro 1.1 line.
 
+## v1.1.3 - 2026-12-02
+
+### Added
+- New appspecs added in appspecs repo
+
 ## v1.1.2 - 2026-11-30
 
 ### Added
