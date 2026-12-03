@@ -371,13 +371,13 @@ EOF
     cat >"$changelog" <<EOF
 # OpenRun Pro $line changelog
 
-Changes in the OpenRun Pro $line releases are documented in this file. The
-$line line was branched from the Tip release $base_tag, the changes up to that
+Changes in the OpenRun Pro $line releases are documented in this file. 
+$line was branched from the Tip release $base_tag, the changes up to that
 release are in CHANGELOG.md.
 
 ## [Unreleased]
 
-- First release of the Pro $line line, based on the Tip release $base_tag.
+- First release of the Pro $line version, based on the Tip release $base_tag.
 EOF
     git add "$CHANNEL_FILE" "$PRO_BASE_FILE" LICENSE "$changelog"
     git commit -q -m "Pro $line branch overlay, based on $base_tag"
