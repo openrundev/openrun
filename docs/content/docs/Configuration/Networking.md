@@ -46,9 +46,34 @@ enable_http_challenge = false # answer ACME HTTP-01 challenges on the HTTP port 
 cert_location = "$OPENRUN_HOME/config/certificates" # where to look for existing certificate files
 storage_location = "$OPENRUN_HOME/run/certmagic" # where to cache dynamically created certificates
 disable_client_certs = true # set to false to enable client certificate (mTLS) authentication for apps
+acme_key_type = "p384" # key type for certificates obtained through ACME: p384, p256, rsa4096 or rsa2048
+strict_key_exchange = false # set to true to refuse the X25519 and P-256 TLS key exchanges
 ```
 
 See [Client Cert Authentication]({{< ref "authentication/#client-cert-authentication-mtls" >}}) for `disable_client_certs`.
+
+### Key exchange and certificate keys
+
+By default the HTTPS listener prefers the post-quantum ML-KEM hybrid key exchanges (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`) and `MLKEM1024`. Current browsers, curl with a recent OpenSSL and Go clients negotiate a hybrid. Clients without post-quantum support fall back to a classical curve: X25519, P-256, P-384 or P-521.
+
+Certificates obtained through ACME use a P-384 key. `acme_key_type` changes that to `rsa4096` or `rsa2048`, for a CA or clients which need RSA, or to `p256`, the key type earlier OpenRun versions used, for a CA or clients which cannot handle P-384. The setting applies when a certificate is issued or renewed, a certificate which is already stored keeps its key until its renewal.
+
+#### Strict mode
+
+The 256 bit elliptic curves (X25519, P-256 and Ed25519) are no longer recommended on their own. To stop using them on the HTTPS listener:
+
+```toml {filename="openrun.toml"}
+[https]
+strict_key_exchange = true # accept only the ML-KEM hybrids, MLKEM1024, P-384 and P-521
+acme_key_type = "p384"     # the default; do not use a P-256 key for ACME certificates
+```
+
+- `strict_key_exchange = true` removes X25519 and P-256 from the accepted key exchanges, for TLS 1.3 and TLS 1.2. A client which supports only those two fails the TLS handshake. That can include older non-browser clients such as old Java runtimes, embedded devices and some health checkers, so check the clients of the server before enabling it.
+- `acme_key_type` is already `p384` by default, leave it at that (or at an RSA type) and do not set `p256`. Certificates issued by an earlier OpenRun version have a P-256 key until they are renewed.
+- Certificate files placed in `cert_location` are used as they are. Use a P-384 or RSA (3072 bits or more) key for those. The self-signed default certificate uses a P-384 key.
+- For [client certificate authentication]({{< ref "authentication/#client-cert-authentication-mtls" >}}), use a CA and client certificates with P-384 or RSA keys.
+
+Both settings are read when the server starts.
 
 {{<callout type="info" >}}
 Using the HTTPS port is recommended even for the local environment. HTTP/2 works with HTTPS only. Server Sent Events (SSE) are used by OpenRun for live reload of dev apps, [SSE works best with HTTP/2](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events#listening_for_custom_events). Without HTTP/2, there can be connection limit issues with HTTP causing connections from browser to OpenRun server to hang.

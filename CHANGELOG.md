@@ -7,6 +7,15 @@ This project uses a date based versioning system for tip releases.
 
 ## [Unreleased]
 
+### Security
+- New `strict_key_exchange` setting in the `[https]` section. When set to `true`, the HTTPS listener no longer accepts the 256 bit elliptic curve key exchanges X25519 and P-256 on their own: it accepts the post-quantum ML-KEM hybrids (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`), `MLKEM1024`, and the P-384 and P-521 curves for clients without post-quantum support. A client which supports only X25519 or P-256 then fails the TLS handshake. The default is `false`, which keeps the previous behavior: the hybrids are preferred and all clients are accepted. See "Strict mode" in the Networking docs.
+- Certificates obtained through ACME now use a P-384 key instead of P-256. The new `https.acme_key_type` setting selects `p384` (default), `rsa4096` or `rsa2048`; `acme_key_type = "p256"` goes back to the previous key type. A certificate which is already stored keeps its P-256 key until it is renewed.
+
+## [v1.2612.31] - 2026-12-03
+
+### Added
+- Update python-flask appspec worker count to 1
+
 ## [v1.2612.30] - 2026-12-02
 
 ### Added

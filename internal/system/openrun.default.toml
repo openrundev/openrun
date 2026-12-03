@@ -81,6 +81,10 @@ enable_http_challenge = false                  # answer ACME HTTP-01 challenges 
 cert_location = "$OPENRUN_HOME/config/certificates" # where to look for existing certificate files
 storage_location = "$OPENRUN_HOME/run/certmagic"    # where to cache dynamically created certificates
 disable_client_certs = true                    # disable client certs for HTTPS
+acme_key_type = "p384"                         # key type for certificates obtained through ACME: p384, p256 (the default of
+                                               # earlier versions), rsa4096 or rsa2048
+strict_key_exchange = false                    # true: accept only the ML-KEM hybrid (post quantum), ML-KEM, P-384 and P-521 TLS key
+                                               # exchanges. Clients which support only X25519 or P-256 are then refused
 
 [api]                            # remote management API surfaces: [api.mcp] (/_openrun/mcp) and
                                  # [api.rest] (management REST over TCP, the remote CLI). Both are off

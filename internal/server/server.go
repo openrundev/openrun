@@ -1681,6 +1681,13 @@ func (s *Server) setupHTTPSServer() (*http.Server, error) {
 		if err := configureACMEIssuer(&s.Config().Https, &certmagic.DefaultACME); err != nil {
 			return nil, err
 		}
+		keyType, err := acmeKeyType(&s.Config().Https)
+		if err != nil {
+			return nil, err
+		}
+		// Keys for new and renewed certificates. Certificates already in the
+		// storage keep the key they were issued with until they are renewed
+		certmagic.Default.KeySource = certmagic.StandardKeyGenerator{KeyType: keyType}
 		certmagic.Default.Storage = s.db.GetCertStorage() // Use the database backed storage
 		// Route certmagic's logs and certificate events into the OpenRun
 		// logger: by default certmagic logs to stderr, so renewal failures
@@ -1724,6 +1731,9 @@ func (s *Server) setupHTTPSServer() (*http.Server, error) {
 			GetCertificate: certProvider.GetCertificate,
 		}
 	}
+
+	// Key exchange groups: the Go defaults, without X25519 and P-256 if https.strict_key_exchange is set
+	tlsConfig.CurvePreferences = httpsCurvePreferences(&s.Config().Https)
 
 	if !s.Config().Https.DisableClientCerts {
 		// Request client certificates, verification is done in the handler
