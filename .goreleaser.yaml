@@ -24,6 +24,9 @@ release:
   make_latest: '{{ eq .Env.CHANNEL "tip" }}'
   draft: false
   prerelease: "auto"
+  # Shown above the generated commit list in the GitHub release notes
+  header: |
+    See the [OpenRun changelog](https://openrun.dev/changelog/) for the changes in this release.
 
 before:
   hooks:
@@ -138,7 +141,7 @@ changelog:
     - title: "Dependencies"
       regexp: "^.*deps[(\\w)]*:+.*$"
       order: 30
-    - title: Other
+    - title: Changes
       order: 999
 
 # Both channels are published, as separate packages that conflict with each
