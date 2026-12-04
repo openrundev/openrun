@@ -6,6 +6,8 @@ release are in CHANGELOG.md.
 
 ## [Unreleased]
 
+## [v1.1.4] - 2026-12-04
+
 ### Added
 - `callback_url` on an `[auth.<name>]` or `[saml.<name>]` entry sets the callback origin for that provider only, in place of `security.callback_url`. The redirect URI of an OAuth/OIDC provider, and the ACS URL, SLO URL and SP entity ID of a SAML provider, are built from it. This allows moving the callback host one identity provider at a time: see "Per-provider callback URL" in the Authentication docs. The value is a scheme, host and optional port, without a path. Its host is accepted for TLS certificates like the host of `security.callback_url`. The key can be set in a dynamic config update, so a `config:update` holder can add such a host. Entries without the key are not affected ([#120](https://github.com/openrundev/openrun/issues/120)).
 
