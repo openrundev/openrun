@@ -10,15 +10,15 @@ Each app has an auth type which decides who can reach it. This page covers the l
 
 {{< theme-image light="/d2/auth_flow_light.svg" dark="/d2/auth_flow_dark.svg" alt="Request flow: the browser request is authenticated according to the app's auth type, with a login redirect to the identity provider for OAuth, OIDC and SAML types, then authorized against the RBAC grants, then handed to the app" caption="Request authentication and authorization flow" >}}
 
-| Auth type | Who logs in |
-| :--- | :--- |
-| `none` | nobody, the app is open (the default for new apps) |
-| `system` | the `admin` account. The password is displayed on the screen during the initial setup of the OpenRun server config |
-| `builtin` | the server-managed accounts of [Builtin Users](#builtin-users) |
-| `<provider>` (`github_prod`, `oidc_oktatest`, ...) | an [OAuth/OIDC provider](#oauth-authentication) configured as `[auth.<name>]` |
-| `saml_<name>` | a [SAML provider](#saml) configured as `[saml.<name>]` |
-| `cert` or `cert_<name>` | a [client certificate](#client-cert-authentication-mtls) config `[client_auth.cert_<name>]` |
-| `<type>+forward_<name>` | any of the above, followed by a [forward auth](#forward-auth) check |
+| Auth type                                          | Who logs in                                                                                                        |
+| :------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------- |
+| `none`                                             | nobody, the app is open (the default for new apps)                                                                 |
+| `system`                                           | the `admin` account. The password is displayed on the screen during the initial setup of the OpenRun server config |
+| `builtin`                                          | the server-managed accounts of [Builtin Users](#builtin-users)                                                     |
+| `<provider>` (`github_prod`, `oidc_oktatest`, ...) | an [OAuth/OIDC provider](#oauth-authentication) configured as `[auth.<name>]`                                      |
+| `saml_<name>`                                      | a [SAML provider](#saml) configured as `[saml.<name>]`                                                             |
+| `cert` or `cert_<name>`                            | a [client certificate](#client-cert-authentication-mtls) config `[client_auth.cert_<name>]`                        |
+| `<type>+forward_<name>`                            | any of the above, followed by a [forward auth](#forward-auth) check                                                |
 
 To set the auth type, add `--auth system` to the app create command. After an app is created, the auth type can be changed by running `app update auth --promote system /myapp`.
 
@@ -26,10 +26,10 @@ To set the auth type, add `--auth system` to the app create command. After an ap
 
 For the `system` and `builtin` auth types, browser access to an app shows an HTML login page (stating whether the app uses the system admin account or OpenRun builtin accounts) and redirects back to the original app URL after sign in. The authenticated session is stored in a cookie on the app's domain.
 
-| Setting | Default | Meaning |
-| :--- | :--- | :--- |
-| `security.session_max_age` | 86400 seconds (one day) | Session lifetime, the same as SSO sessions. It is an idle timeout: a session that is in use is renewed (once it is past half of its lifetime), so it only expires after `session_max_age` without activity |
-| `security.session_absolute_max_age` | one week | Caps the total lifetime from login regardless of activity. 0 disables the cap |
+| Setting                             | Default                 | Meaning                                                                                                                                                                                                    |
+| :---------------------------------- | :---------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `security.session_max_age`          | 86400 seconds (one day) | Session lifetime, the same as SSO sessions. It is an idle timeout: a session that is in use is renewed (once it is past half of its lifetime), so it only expires after `session_max_age` without activity |
+| `security.session_absolute_max_age` | one week                | Caps the total lifetime from login regardless of activity. 0 disables the cap                                                                                                                              |
 
 Both settings apply to all session-based auth types and are read at startup.
 
@@ -112,12 +112,12 @@ openrun user delete alice                 # also revokes the user's API keys
 - **RBAC:** for [RBAC]({{< ref "RBAC" >}}), the user id is `builtin:alice` and the user's groups are matched by `group:` references in grants, the same way SSO provider groups are.
 - **Permissions:** managing users requires the `user:manage` permission (or the individual `user:read`, `user:create`, `user:update` and `user:delete` permissions); the `openrun-operator` role includes it. Creating or changing a user is a route to every permission its groups carry, so the write permissions must be named literally in API key scopes. Placing a user in a group that confers the `admin` permission (or removing one from it), and any change to a user who holds `admin` (password set, unlock, enable, disable, delete), additionally requires `admin:manage`, see [Managing admins]({{< ref "RBAC#managing-admins" >}}).
 
-| Rule | Detail |
-| :--- | :--- |
+| Rule      | Detail                                                                                                                                                                                                 |
+| :-------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Passwords | Sent to the server as entered and hashed there with argon2id (bcrypt hashes from earlier versions are accepted and upgraded on the user's next login). 8 to 128 characters, may not equal the username |
-| Usernames | 1 to 64 characters, start with a letter or digit, continue with letters, digits and `. _ @ + -`, case sensitive. May not be `admin`, `anonymous` or start with `openrun-` |
-| Lockout | After ten consecutive wrong passwords the account is locked for 15 minutes (`openrun user update <name> --unlock` clears it) |
-| Sessions | A password change, disable or delete signs the user out of existing browser sessions immediately |
+| Usernames | 1 to 64 characters, start with a letter or digit, continue with letters, digits and `. _ @ + -`, case sensitive. May not be `admin`, `anonymous` or start with `openrun-`                              |
+| Lockout   | After ten consecutive wrong passwords the account is locked for 15 minutes (`openrun user update <name> --unlock` clears it)                                                                           |
+| Sessions  | A password change, disable or delete signs the user out of existing browser sessions immediately                                                                                                       |
 
 Builtin users are intended for small deployments and for testing RBAC policies with multiple users and groups; prefer OAuth/OIDC/SAML for production single sign-on.
 
@@ -197,11 +197,11 @@ OpenRun also sends trusted identity and authorization context headers to the aut
 
 Client-supplied `Forwarded`, `X-Forwarded-*`, `X-Real-IP`, and `X-Openrun-*` values are not trusted. OpenRun removes them before setting its own values.
 
-| Setting | Default | Meaning |
-| :--- | :--- | :--- |
-| `forward_headers` | empty: all request headers except hop-by-hop headers are copied | Which original client request headers are copied to the auth request. Set it explicitly when the auth service only needs selected headers such as `Authorization` or `Cookie` |
-| `copy_response_headers` | no headers | Which headers from a successful auth response are copied into the request sent to the app. Use `Source>Target` to rename a header while copying it, as shown with `Remote-Email>X-Auth-Email` above. Headers from deny responses are sent back to the client with the deny response |
-| `system.forward_auth_timeout_secs` | `30` seconds (also when set to zero or less) | Timeout for forward auth requests |
+| Setting                            | Default                                                         | Meaning                                                                                                                                                                                                                                                                             |
+| :--------------------------------- | :-------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `forward_headers`                  | empty: all request headers except hop-by-hop headers are copied | Which original client request headers are copied to the auth request. Set it explicitly when the auth service only needs selected headers such as `Authorization` or `Cookie`                                                                                                       |
+| `copy_response_headers`            | no headers                                                      | Which headers from a successful auth response are copied into the request sent to the app. Use `Source>Target` to rename a header while copying it, as shown with `Remote-Email>X-Auth-Email` above. Headers from deny responses are sent back to the client with the deny response |
+| `system.forward_auth_timeout_secs` | `30` seconds (also when set to zero or less)                    | Timeout for forward auth requests                                                                                                                                                                                                                                                   |
 
 ## Client Cert Authentication (mTLS)
 
@@ -249,6 +249,30 @@ The console's Authentication page shows whether the callback URL is set and, for
 
 The same value is the server's public origin for the other features that need one. The lookup order is always `api.external_url`, then `security.callback_url`, then the HTTPS listener on the default domain (`https://<system.default_domain>:<https.port>`). The OAuth/OIDC/SAML providers and the webhook URLs use `callback_url` directly; the OAuth issuer for the [remote API]({{< ref "remoteaccess" >}}) and [MCP apps]({{< ref "docs/applications/mcp" >}}) follows the full order, so a server with only `callback_url` set uses it as the issuer too.
 
+### Per-provider callback URL
+
+An `[auth.<name>]` or `[saml.<name>]` entry can set its own `callback_url`, which replaces `security.callback_url` for that provider only:
+
+```toml {filename="openrun.toml"}
+[security]
+callback_url = "https://old.example.com"
+
+[auth.oidc_acme]
+key = "0oavknabcd"
+secret = "nBTsFRY9BUZabcd"
+discovery_url = "https://acme.okta.com/.well-known/openid-configuration"
+callback_url = "https://login.example.com"
+```
+
+Here `oidc_acme` uses `https://login.example.com/_openrun/auth/oidc_acme/callback` as its redirect URI, and every entry without the key stays on `https://old.example.com`. The rules for the value:
+
+- It is an origin: the scheme, host and optional port. A path, query, fragment or credentials are refused, and a trailing slash is dropped.
+- Its host must resolve to the OpenRun server. The server accepts the host for TLS certificates in the same way as the host of `security.callback_url`.
+- If every entry sets its own `callback_url`, `security.callback_url` is not required for the providers. The webhook URLs and the OAuth issuer never use the per-provider value.
+- The key can be set in a dynamic config update like the rest of the entry, and applies without a restart. A `config:update` holder can therefore add a host the server serves logins on and requests certificates for.
+
+Apps do not change: the login still returns to the app's own URL, and existing sessions stay valid when a provider's callback URL changes. A login that is in progress when the value changes fails and has to be started again.
+
 ## OAuth Authentication
 
 OAuth based authentication is supported for these providers: `github`, `google`, `digitalocean`, `bitbucket`, `amazon`, `azuread`, `microsoftonline`, `gitlab`, `auth0`, `okta` and `oidc`.
@@ -266,20 +290,21 @@ Here, the auth config entry name is `github_test`.
 
 - **Entry names:** the entry name can be one of the supported providers, or a supported provider name followed by a `_` and a qualifier. The provider name is case sensitive. So `github`, `google`, `github_prod`, `google_my_org` etc are valid config names. `github-test` and `my_org_google` are not valid.
 - **Multiple configs:** the server `openrun.toml` can have multiple auth configs defined. One of them can be set to be the default using `app_default_auth_type` config. Apps can be configured to use one of `system` or `none` or a valid auth config name as the `auth`. For example, app 1 can use `system` and app 2 can use `github_test`.
-- **Callback URL:** the format is `<CALLBACK_URL>/_openrun/auth/<PROVIDER_ENTRY_NAME>/callback`, and the URL registered in the OAuth account has to exactly match it. For an entry `github_test`, the callback URL to use will be `https://example.com:25223/_openrun/auth/github_test/callback`.
+- **Callback URL:** the format is `<CALLBACK_URL>/_openrun/auth/<PROVIDER_ENTRY_NAME>/callback`, and the URL registered in the OAuth account has to exactly match it. For an entry `github_test`, the callback URL to use will be `https://example.com:25223/_openrun/auth/github_test/callback`. `<CALLBACK_URL>` is the entry's own `callback_url` if it has one, else `security.callback_url`.
 
 ## OAuth Config Details
 
 The config details depend on the provider type. The `key` is generally the Client ID and the `secret` is the client secret. For all the providers, an optional `scopes` property is also supported: the list of scopes to configure for the OAuth account. Some providers support or require additional config entries:
 
-| Provider | Option | Meaning |
-| :--- | :--- | :--- |
-| `google` | `hosted_domain` (optional) | The domain name to verify for the logged-in user. For example, this can be set to `openrun.dev` |
-| `okta` | `org_url` (required) | The tenant URL to verify |
-| `auth0` | `domain` (required) | The Auth0 domain |
-| `oidc` | `discovery_url` (required) | The OIDC discovery document. For example, with Okta, use `https://YOURDOMAIN-admin.okta.com/.well-known/openid-configuration` |
-| `oidc` | `trust_unverified_email` (optional) | `true` makes the ID token's email the user identity when the IdP sends no `email_verified` claim at all. An explicit `false` still drops the email. For a single-tenant IdP whose admins own the email attribute only; see [Identity providers that do not send `email_verified`]({{< ref "#identity-providers-that-do-not-send-email_verified" >}}) |
-| `oidc` | `ignore_email_verified_false` (optional) | `true` treats `email_verified: false` as if the claim was not sent, and makes the ID token's email the user identity. It includes the behavior of `trust_unverified_email`. For a single-tenant IdP that sends `false` for every user, such as Okta for an app from the Okta Integration Network |
+| Provider | Option                                   | Meaning                                                                                                                                                                                                                                                                                                                                              |
+| :------- | :--------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| all      | `callback_url` (optional)                | The callback origin for this provider only, in place of `security.callback_url`. See [Per-provider callback URL]({{< ref "#per-provider-callback-url" >}})                                                                                                                                                                                           |
+| `google` | `hosted_domain` (optional)               | The domain name to verify for the logged-in user. For example, this can be set to `openrun.dev`                                                                                                                                                                                                                                                      |
+| `okta`   | `org_url` (required)                     | The tenant URL to verify                                                                                                                                                                                                                                                                                                                             |
+| `auth0`  | `domain` (required)                      | The Auth0 domain                                                                                                                                                                                                                                                                                                                                     |
+| `oidc`   | `discovery_url` (required)               | The OIDC discovery document. For example, with Okta, use `https://YOURDOMAIN-admin.okta.com/.well-known/openid-configuration`                                                                                                                                                                                                                        |
+| `oidc`   | `trust_unverified_email` (optional)      | `true` makes the ID token's email the user identity when the IdP sends no `email_verified` claim at all. An explicit `false` still drops the email. For a single-tenant IdP whose admins own the email attribute only; see [Identity providers that do not send `email_verified`]({{< ref "#identity-providers-that-do-not-send-email_verified" >}}) |
+| `oidc`   | `ignore_email_verified_false` (optional) | `true` treats `email_verified: false` as if the claim was not sent, and makes the ID token's email the user identity. It includes the behavior of `trust_unverified_email`. For a single-tenant IdP that sends `false` for every user, such as Okta for an app from the Okta Integration Network                                                     |
 
 {{<callout type="warning" >}}
 The first time a new provider is added, it is important to manually verify an app, to verify if the required authentication restrictions are in place. For example, with google, any valid google user can log in, including gmail.com accounts. The `hosted_domain` config has to be used to restrict this.
@@ -317,19 +342,19 @@ Some IdPs never send the claim. Their users are identified by subject since v0.2
 
 **The claim is absent.** The IdP has no opinion either way.
 
-| IdP | Why | Remedy |
-| :--- | :--- | :--- |
+| IdP                | Why                                | Remedy                                                                                                                      |
+| :----------------- | :--------------------------------- | :-------------------------------------------------------------------------------------------------------------------------- |
 | Microsoft Entra ID | There is no `email_verified` claim | Add the `xms_edov` optional claim to the app registration (below). Or set `trust_unverified_email = true` on the auth entry |
-| ADFS | The default issuance rules omit it | Add a custom issuance rule emitting `email_verified` with the value `true`, or set `trust_unverified_email = true` |
-| OneLogin | Off by default | Enable the `email_verified` claim on the app |
+| ADFS               | The default issuance rules omit it | Add a custom issuance rule emitting `email_verified` with the value `true`, or set `trust_unverified_email = true`          |
+| OneLogin           | Off by default                     | Enable the `email_verified` claim on the app                                                                                |
 
 **The claim is explicitly `false`.** The IdP says the address is not verified, usually because of its own federation defaults. OpenRun honors that, `trust_unverified_email` does not override it, and the fix is at the IdP where one exists:
 
-| IdP | Why | Remedy |
-| :--- | :--- | :--- |
-| Keycloak, LDAP or brokered users | "Trust Email" defaults to off on the federation provider, and already-imported users keep `email_verified: false` | Enable Trust Email and re-sync the users, or set Email verified per user |
-| Amazon Cognito, federated users | Without an `email_verified` attribute mapping the attribute defaults to false | Map the IdP's verification attribute in the user pool |
-| Okta, apps from the Okta Integration Network (OIN) | Okta sends `false` for every user of an OIN app, whatever the user's state in Okta, and its OIN documentation says not to rely on the claim | Set `ignore_email_verified_false = true` on the auth entry (below) |
+| IdP                                                | Why                                                                                                                                         | Remedy                                                                   |
+| :------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------ | :----------------------------------------------------------------------- |
+| Keycloak, LDAP or brokered users                   | "Trust Email" defaults to off on the federation provider, and already-imported users keep `email_verified: false`                           | Enable Trust Email and re-sync the users, or set Email verified per user |
+| Amazon Cognito, federated users                    | Without an `email_verified` attribute mapping the attribute defaults to false                                                               | Map the IdP's verification attribute in the user pool                    |
+| Okta, apps from the Okta Integration Network (OIN) | Okta sends `false` for every user of an OIN app, whatever the user's state in Okta, and its OIN documentation says not to rely on the claim | Set `ignore_email_verified_false = true` on the auth entry (below)       |
 
 A private Okta app integration (one created in the customer's own org, not installed from the OIN) sends the user's real verification status and needs no option.
 
@@ -382,14 +407,15 @@ metadata_url = "https://integrator-3366111.okta.com/app/exkvzxe13p1ssdsd/sso/sam
 
 Here, the provider name is `saml_testokta`. All SAML providers have the prefix `saml_`.
 
-| Option | Type | Default | Meaning |
-| :--- | :--- | :--- | :--- |
-| `metadata_url` | string | required | The url for the IdP metadata. This is the only required property. The metadata must include a nonempty `entityID`, which OpenRun uses to validate the issuer of SAML responses and assertions |
-| `groups_attr` | string | `groups` | The attribute which provides the groups information |
-| `use_post` | bool | false (Redirect) | Use POST request for starting the SAML flow |
-| `force_authn` | bool | false | Force re-authentication when session expires |
-| `sp_key_file` | string | | The service provider key file, if required by the IdP |
-| `sp_cert_file` | string | | The service provider certificate file, if required by the IdP |
+| Option         | Type   | Default                 | Meaning                                                                                                                                                                                       |
+| :------------- | :----- | :---------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `metadata_url` | string | required                | The url for the IdP metadata. This is the only required property. The metadata must include a nonempty `entityID`, which OpenRun uses to validate the issuer of SAML responses and assertions |
+| `groups_attr`  | string | `groups`                | The attribute which provides the groups information                                                                                                                                           |
+| `use_post`     | bool   | false (Redirect)        | Use POST request for starting the SAML flow                                                                                                                                                   |
+| `force_authn`  | bool   | false                   | Force re-authentication when session expires                                                                                                                                                  |
+| `sp_key_file`  | string |                         | The service provider key file, if required by the IdP                                                                                                                                         |
+| `sp_cert_file` | string |                         | The service provider certificate file, if required by the IdP                                                                                                                                 |
+| `callback_url` | string | `security.callback_url` | The callback origin for this provider only. The ACS and SLO URLs and the SP entity ID are built from it. See [Per-provider callback URL]({{< ref "#per-provider-callback-url" >}})            |
 
 ### Private IdP addresses
 
@@ -404,7 +430,7 @@ in the static config; the setting cannot be changed dynamically.
 
 ### IdP application settings
 
-On the IdP, configure the application with the following details. If the `callback_url` is set to
+On the IdP, configure the application with the following details. `<CALLBACK_URL>` is the entry's own `callback_url` if it has one, else `security.callback_url`. If the `callback_url` is set to
 
 ```toml {filename="openrun.toml"}
 [security]
@@ -413,9 +439,9 @@ callback_url = "https://example.com:25223"
 
 then:
 
-| IdP setting | Format | For `saml_testokta` |
-| :--- | :--- | :--- |
-| `Single sign-on URL` | `<CALLBACK_URL>/_openrun/sso/<PROVIDER>/acs` | `https://example.com:25223/_openrun/sso/saml_testokta/acs` |
+| IdP setting                   | Format                                            | For `saml_testokta`                                             |
+| :---------------------------- | :------------------------------------------------ | :-------------------------------------------------------------- |
+| `Single sign-on URL`          | `<CALLBACK_URL>/_openrun/sso/<PROVIDER>/acs`      | `https://example.com:25223/_openrun/sso/saml_testokta/acs`      |
 | `Audience URI (SP Entity ID)` | `<CALLBACK_URL>/_openrun/sso/<PROVIDER>/metadata` | `https://example.com:25223/_openrun/sso/saml_testokta/metadata` |
 
 The `PROVIDER` should have the `saml_` prefix. If using RBAC, ensure that the group info is available under the `groups` attribute, or set `groups_attr` as required.

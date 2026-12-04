@@ -1284,6 +1284,12 @@ type AuthConfig struct {
 	// email, as does an address that only appears in, or differs in, the
 	// userinfo response
 	IgnoreEmailVerifiedFalse bool `toml:"ignore_email_verified_false"`
+	// CallbackUrl overrides security.callback_url for this provider only:
+	// the origin (scheme://host[:port], no path) its login and callback
+	// endpoints are served on and the redirect URI sent to the identity
+	// provider is built from. Its host is served and gets a certificate
+	// like the server-wide one. Empty uses security.callback_url
+	CallbackUrl string `toml:"callback_url"`
 }
 
 // BuiltinAuthEntry is one [builtin_auth.<username>] entry of openrun.toml.
@@ -2224,6 +2230,11 @@ type SAMLConfig struct {
 	ForceAuthn  bool   `toml:"force_authn"`  // whether to force authn
 	SPKeyFile   string `toml:"sp_key_file"`  // the SP key file to use
 	SPCertFile  string `toml:"sp_cert_file"` // the SP cert file to use
+	// CallbackUrl overrides security.callback_url for this provider only:
+	// the origin (scheme://host[:port], no path) of its SP endpoints. The
+	// ACS and SLO urls and the SP entity ID (audience) are all built from
+	// it. Empty uses security.callback_url
+	CallbackUrl string `toml:"callback_url"`
 }
 
 const (
