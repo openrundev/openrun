@@ -1600,6 +1600,14 @@ func (s *Server) certDomainAllowed(name string) (bool, error) {
 	if listApps := config.System.RootServeListApps; listApps != "" && listApps != "auto" && listApps != "disable" {
 		configuredHosts = append(configuredHosts, listApps)
 	}
+	// A provider entry can have its own callback origin (callback_url on the
+	// [auth.*] / [saml.*] entry), served like the server-wide one
+	for _, auth := range config.Auth {
+		configuredHosts = append(configuredHosts, providerCallbackHost(auth.CallbackUrl))
+	}
+	for _, saml := range config.SAML {
+		configuredHosts = append(configuredHosts, providerCallbackHost(saml.CallbackUrl))
+	}
 	for _, host := range configuredHosts {
 		if host != "" && strings.EqualFold(name, host) {
 			return true, nil
@@ -1643,6 +1651,17 @@ func (s *Server) servedHost(hostname string) bool {
 		return false
 	}
 	return allowed
+}
+
+// providerCallbackHost returns the hostname of an entry's callback_url,
+// empty if it is not set or not a valid callback origin (such an entry's
+// provider is not registered, so its host is not served for it)
+func providerCallbackHost(entryUrl string) string {
+	base, err := providerCallbackBase(entryUrl, "")
+	if err != nil {
+		return ""
+	}
+	return urlHostname(base)
 }
 
 // urlHostname returns the hostname of the url, empty if it is not set or invalid

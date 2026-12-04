@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -111,6 +112,10 @@ type OAuthManager struct {
 	// config entries add/change/remove auth providers at runtime
 	providerMu      sync.RWMutex
 	providerConfigs map[string]*types.AuthConfig
+	// providerCallbacks is the callback origin of the registered providers
+	// whose entry sets its own callback_url; the others are on
+	// security.callback_url
+	providerCallbacks map[string]string
 }
 
 type OAuthAuthInfo struct {
@@ -170,15 +175,49 @@ func (s *OAuthManager) Setup(sessionKey []byte, sessionBlockKey []byte) error {
 	return s.registerProviders(s.config.Auth, s.config.Security.CallbackUrl, true)
 }
 
+// providerCallbackBase returns the origin the endpoints of one [auth.*] or
+// [saml.*] entry are served on: the entry's callback_url when set, else the
+// server-wide security.callback_url (already normalized at config load).
+// The entry value is settable through a dynamic config update, so it is
+// validated here: an http(s) origin without a path, query, fragment or
+// credentials. A trailing slash is dropped, as for the server-wide value
+func providerCallbackBase(entryUrl, serverUrl string) (string, error) {
+	entryUrl = strings.TrimSuffix(strings.TrimSpace(entryUrl), "/")
+	if entryUrl == "" {
+		return serverUrl, nil
+	}
+	parsed, err := url.Parse(entryUrl)
+	if err != nil {
+		return "", fmt.Errorf("invalid callback_url %q: %w", entryUrl, err)
+	}
+	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.Opaque != "" {
+		return "", fmt.Errorf("invalid callback_url %q: expected an http(s) origin like https://login.example.com", entryUrl)
+	}
+	// The delimiters are checked on the string: an empty query or fragment
+	// ("https://host?", "https://host#") parses to empty fields but would
+	// stay in the origin and swallow the path appended to it
+	if parsed.Path != "" || parsed.User != nil || strings.ContainsAny(entryUrl, "?#") {
+		return "", fmt.Errorf("invalid callback_url %q: only the scheme, host and port can be set, not a path, query, fragment or credentials", entryUrl)
+	}
+	// Rebuilt from the parsed parts, so nothing but the origin is returned
+	return parsed.Scheme + "://" + parsed.Host, nil
+}
+
 // buildProvider creates the goth provider for one auth config entry, with
-// its callback on the given security.callback_url
-func (s *OAuthManager) buildProvider(providerName string, auth types.AuthConfig, callbackBase string) (goth.Provider, error) {
+// its callback on the entry's callback_url, else on serverCallbackUrl (the
+// security.callback_url)
+func (s *OAuthManager) buildProvider(providerName string, auth types.AuthConfig, serverCallbackUrl string) (goth.Provider, error) {
 	key := auth.Key
 	secret := auth.Secret
 	scopes := auth.Scopes
 
 	if providerName == "" || key == "" || secret == "" {
 		return nil, fmt.Errorf("provider, key, and secret must be set for each auth provider")
+	}
+
+	callbackBase, err := providerCallbackBase(auth.CallbackUrl, serverCallbackUrl)
+	if err != nil {
+		return nil, fmt.Errorf("auth provider %s: %w", providerName, err)
 	}
 
 	callbackUrl := callbackBase + types.INTERNAL_URL_PREFIX + "/auth/" + providerName + "/callback"
@@ -261,11 +300,14 @@ func (s *OAuthManager) registerProviders(auth map[string]types.AuthConfig, callb
 
 // prepareProviders builds the provider set without changing registered
 // auth. callbackUrl is the security.callback_url the providers call back
-// to (passed in: on a dynamic config change the new value is not yet the
-// current config when the providers are rebuilt)
+// to unless their entry sets its own callback_url (passed in: on a dynamic
+// config change the new value is not yet the current config when the
+// providers are rebuilt)
 func (s *OAuthManager) prepareProviders(auth map[string]types.AuthConfig, callbackUrl string, failFast bool) (func(), error) {
 	providerConfigs := make(map[string]*types.AuthConfig, len(auth))
+	providerCallbacks := make(map[string]string, len(auth))
 	providers := make([]goth.Provider, 0, len(auth))
+	missingCallback := []string{}
 	for providerName, authConfig := range auth {
 		provider, err := s.buildProvider(providerName, authConfig, callbackUrl)
 		if err != nil {
@@ -275,17 +317,28 @@ func (s *OAuthManager) prepareProviders(auth map[string]types.AuthConfig, callba
 			s.Error().Err(err).Msgf("error building oauth provider %s, provider disabled", providerName)
 			continue
 		}
+		// Validated by buildProvider
+		callbackBase, _ := providerCallbackBase(authConfig.CallbackUrl, callbackUrl)
+		if callbackBase == "" {
+			missingCallback = append(missingCallback, providerName)
+		}
 		providers = append(providers, provider)
 		providerConfigs[providerName] = &authConfig
+		if callbackBase != callbackUrl {
+			providerCallbacks[providerName] = callbackBase
+		}
 	}
 
-	if len(providers) != 0 && callbackUrl == "" {
-		return nil, fmt.Errorf("security.callback_url must be set for enabling OAuth")
+	if len(missingCallback) != 0 {
+		slices.Sort(missingCallback)
+		return nil, fmt.Errorf("security.callback_url must be set for enabling OAuth (or callback_url on each auth entry, missing on %s)",
+			strings.Join(missingCallback, ", "))
 	}
 
 	return func() {
 		s.providerMu.Lock()
 		s.providerConfigs = providerConfigs
+		s.providerCallbacks = providerCallbacks
 		s.providerMu.Unlock()
 
 		goth.ClearProviders()
@@ -299,6 +352,20 @@ func (s *OAuthManager) getProviderConfig(provider string) *types.AuthConfig {
 	s.providerMu.RLock()
 	defer s.providerMu.RUnlock()
 	return s.providerConfigs[provider]
+}
+
+// getProviderCallback returns the callback origin of one provider: its
+// entry's callback_url, else security.callback_url. The login start has to
+// be on the host the identity provider calls back to (the gothic handshake
+// cookie is set there)
+func (s *OAuthManager) getProviderCallback(provider string) string {
+	s.providerMu.RLock()
+	callback, ok := s.providerCallbacks[provider]
+	s.providerMu.RUnlock()
+	if ok {
+		return callback
+	}
+	return s.getConfig().Security.CallbackUrl
 }
 
 func (s *OAuthManager) RegisterRoutes(csrfMiddleware *http.CrossOriginProtection, mux *chi.Mux) {
@@ -513,7 +580,7 @@ func (s *OAuthManager) beginLogin(w http.ResponseWriter, r *http.Request, provid
 
 	// The state is the session id, encoded in base64
 	state := base64.URLEncoding.EncodeToString([]byte(sessionId))
-	authUrl := fmt.Sprintf("%s%s/auth/%s/login?state=%s", s.getConfig().Security.CallbackUrl, types.INTERNAL_URL_PREFIX, providerName, state)
+	authUrl := fmt.Sprintf("%s%s/auth/%s/login?state=%s", s.getProviderCallback(providerName), types.INTERNAL_URL_PREFIX, providerName, state)
 
 	if r.Header.Get("HX-Request") == "true" {
 		w.Header().Set("HX-Redirect", authUrl)

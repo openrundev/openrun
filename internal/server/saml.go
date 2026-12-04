@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -115,13 +116,24 @@ func (s *SAMLManager) registerProviders(ctx context.Context, configs map[string]
 
 // prepareProviders builds the provider set without modifying live auth. Dynamic
 // updates reject invalid providers; startup can disable unavailable providers.
-// callbackUrl is the security.callback_url the SP endpoints live on (passed
-// in: on a dynamic config change the new value is not yet the current config)
+// callbackUrl is the security.callback_url the SP endpoints live on unless
+// their entry sets its own callback_url (passed in: on a dynamic config
+// change the new value is not yet the current config)
 func (s *SAMLManager) prepareProviders(ctx context.Context, samlConfigs map[string]types.SAMLConfig, callbackUrl string, strict bool) (func(), error) {
 	providerConfigs := make(map[string]*types.SAMLConfig)
 	providers := make(map[string]*saml2.SAMLServiceProvider)
-	if len(samlConfigs) > 0 && callbackUrl == "" {
-		return nil, fmt.Errorf("security.callback_url must be set for enabling SAML")
+	if callbackUrl == "" {
+		missingCallback := []string{}
+		for name, config := range samlConfigs {
+			if strings.TrimSpace(config.CallbackUrl) == "" {
+				missingCallback = append(missingCallback, name)
+			}
+		}
+		if len(missingCallback) != 0 {
+			slices.Sort(missingCallback)
+			return nil, fmt.Errorf("security.callback_url must be set for enabling SAML (or callback_url on each saml entry, missing on %s)",
+				strings.Join(missingCallback, ", "))
+		}
 	}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -259,7 +271,15 @@ func buildSAMLUrl(baseUrl, providerName, endpoint string) string {
 	return baseUrl + path.Join(types.INTERNAL_URL_PREFIX, "sso", providerName, endpoint)
 }
 
-func (s *SAMLManager) buildSAMLProvider(ctx context.Context, providerName string, config types.SAMLConfig, baseURL string) (*saml2.SAMLServiceProvider, error) {
+// buildSAMLProvider creates the service provider for one saml config entry,
+// with its endpoints on the entry's callback_url, else on serverCallbackUrl
+// (the security.callback_url)
+func (s *SAMLManager) buildSAMLProvider(ctx context.Context, providerName string, config types.SAMLConfig, serverCallbackUrl string) (*saml2.SAMLServiceProvider, error) {
+	// Before the metadata fetch: a bad entry value fails without a network call
+	baseURL, err := providerCallbackBase(config.CallbackUrl, serverCallbackUrl)
+	if err != nil {
+		return nil, err
+	}
 	idp, err := s.fetchAndParseIDPMetadata(ctx, config.MetadataURL)
 	if err != nil {
 		return nil, fmt.Errorf("IdP metadata error: %w", err)
