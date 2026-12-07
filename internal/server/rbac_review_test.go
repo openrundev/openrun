@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +17,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/markbates/goth"
-	"github.com/markbates/goth/gothic"
 	"github.com/openrundev/openrun/internal/metadata"
 	"github.com/openrundev/openrun/internal/rbac"
 	"github.com/openrundev/openrun/internal/system"
@@ -645,10 +645,10 @@ func TestBrowserLoginRefreshesCronGroups(t *testing.T) {
 	}
 	manager := NewOAuthManager(server.Logger, server.staticConfig, db)
 	manager.providerConfigs = map[string]*types.AuthConfig{"github": {}}
-	originalComplete := gothic.CompleteUserAuth
-	defer func() { gothic.CompleteUserAuth = originalComplete }()
+	originalComplete := completeProviderAuth
+	defer func() { completeProviderAuth = originalComplete }()
 	loginGroups := []any{"readers"}
-	gothic.CompleteUserAuth = func(http.ResponseWriter, *http.Request) (goth.User, error) {
+	completeProviderAuth = func(string, string, url.Values) (goth.User, error) {
 		return goth.User{UserID: "subject-1", Email: "owner@example.com", RawData: map[string]any{"groups": loginGroups}}, nil
 	}
 	// The callback reads the state as a keystore key of the OAuth flow, so
@@ -665,6 +665,7 @@ func TestBrowserLoginRefreshesCronGroups(t *testing.T) {
 		route := chi.NewRouteContext()
 		route.URLParams.Add("provider", "github")
 		req = req.WithContext(context.WithValue(ctx, chi.RouteCtxKey, route))
+		req.AddCookie(oauthBindingCookie(manager, "github", base64.URLEncoding.EncodeToString([]byte(loginState))))
 		recorder := httptest.NewRecorder()
 		manager.authCallback(recorder, req)
 		if recorder.Code != http.StatusFound {

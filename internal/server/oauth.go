@@ -4,7 +4,6 @@
 package server
 
 import (
-	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -18,7 +17,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/sessions"
 	"github.com/markbates/goth"
-	"github.com/markbates/goth/gothic"
 	"github.com/openrundev/openrun/internal/passwd"
 	"github.com/openrundev/openrun/internal/rbac"
 	"github.com/openrundev/openrun/internal/system"
@@ -48,18 +46,24 @@ import (
 // 1. At service startup, OAuthManager and all the providers are initialized
 // 2. For apps using OAuth/OIDC, CheckAuth is called to check if the user is authenticated
 // 3. CheckAuth verifies the session cookie to see if the user is authenticated. If yes, done
-// 4. If the user is not authenticated, beginLogin function is called (API is currently on the app domain)
-// 5. beginLogin creates a sessionid and nonce. Saves entry in DB with sessionid as key and state map as value
-// 6. beginLogin creates a cookie with the nonce and redirect url. Calls the login API on the callback domain
-// 7. Redirects to the OAuth provider's login page, with sessionid in state
-// 8. Login API calls gothic.BeginAuthHandler to redirect to the OAuth provider's login page
-// 9. OAuth provider's login page redirects to the callback api on the callback domain, with sessionid in state
-// 10. Callback api validates the sessionid, deletes that DB entry and stores the state map with the user id and groups
-//     info under a new short-lived sessionid (the pre-login sessionid is known to whoever started the flow)
-// 11. Callback api redirects to the redirect API on the app domain, passing the new sessionid in the state parameter
-// 12. redirect API validates the passed sessionid, nonce from DB statemap against nonce from cookie,
-// 13. redirect stores the authenticated session, with the user id and groups info and deletes the DB entry
-// 14. Redirects back to original app url, which will again call CheckAuth and find the authenticated cookie
+// 4. If the user is not authenticated, beginLogin function is called (on the app domain)
+// 5. beginLogin creates a sessionid, a nonce and a login id. Saves entry in DB with sessionid as key and state map as value.
+//    The state map includes the goth provider session (auth URL, OIDC nonce, PKCE verifier)
+// 6. beginLogin sets the login cookie (named by the login id, holding the nonce). Calls the login API on the callback domain
+// 7. Login API reads the state entry, sets the binding cookie on the callback domain and
+//    redirects to the OAuth provider's login page, with sessionid in state
+// 8. OAuth provider's login page redirects to the callback api on the callback domain, with sessionid in state
+// 9. Callback api validates the sessionid and the binding cookie, completes the provider login, deletes that DB entry
+//    and stores the state map with the user id and groups info under a new short-lived sessionid
+//    (the pre-login sessionid is known to whoever started the flow)
+// 10. Callback api redirects to the redirect API on the app domain, passing the new sessionid in the state parameter
+// 11. redirect API validates the passed sessionid, nonce from DB statemap against nonce from the login cookie,
+// 12. redirect stores the authenticated session, with the user id and groups info and deletes the DB entry
+// 13. Redirects back to original app url, which will again call CheckAuth and find the authenticated cookie
+//
+// All the state of a pending login is keyed by that login (the state row and
+// the two cookies, see login_cookie.go), never by the provider: a browser
+// can have any number of logins in flight for one provider
 
 const (
 	PROVIDER_NAME_DELIMITER = "_"
@@ -97,6 +101,9 @@ type OAuthManager struct {
 	getConfig   func() *types.ServerConfig // current (dynamic) config for per-request settings
 	cookieStore sessions.Store
 	db          KVStore
+	// bindingKey keys the callback-domain binding cookie values, derived
+	// from the session key in Setup
+	bindingKey []byte
 
 	// redirectHostAllowed gates the host of the post-login redirect at the
 	// callback, see completionRedirectAllowed. Wired by NewServer
@@ -134,14 +141,6 @@ func NewOAuthManager(logger *types.Logger, config *types.ServerConfig, db KVStor
 	}
 }
 
-func getProviderName(r *http.Request) (string, error) {
-	provider := chi.URLParam(r, "provider")
-	if provider == "" {
-		return "", fmt.Errorf("provider not specified in url")
-	}
-	return provider, nil
-}
-
 func genCookieName(provider string) string {
 	return fmt.Sprintf("%s_%s", provider, types.OAUTH_SESSION_COOKIE)
 }
@@ -155,21 +154,7 @@ func (s *OAuthManager) Setup(sessionKey []byte, sessionBlockKey []byte) error {
 	cookieStore.Options.SameSite = http.SameSiteLaxMode
 	s.cookieStore = cookieStore
 
-	// gothic keeps its own session (the provider auth URL with the state)
-	// between the login start and the callback. That handshake row is
-	// created by the unauthenticated login endpoint, so it gets the
-	// pre-auth lifetime like the other login-state rows, not the
-	// session_max_age of an authenticated session: a pending state can be
-	// used to start the provider login repeatedly (without the gothic
-	// cookie each start is a new row), which must not pile up day-long rows
-	gothicStore := NewKVSessionStore(s.db, sessionKey, sessionBlockKey)
-	gothicStore.MaxAge(preAuthSessionMaxAge)
-	gothicStore.Options.Path = "/"
-	gothicStore.Options.HttpOnly = true
-	gothicStore.Options.Secure = s.config.Security.SessionHttpsOnly
-	gothicStore.Options.SameSite = http.SameSiteLaxMode
-	gothic.Store = gothicStore
-	gothic.GetProviderName = getProviderName
+	s.bindingKey = bindingKeyFrom(sessionKey)
 
 	// Static config errors fail server startup
 	return s.registerProviders(s.config.Auth, s.config.Security.CallbackUrl, true)
@@ -356,8 +341,8 @@ func (s *OAuthManager) getProviderConfig(provider string) *types.AuthConfig {
 
 // getProviderCallback returns the callback origin of one provider: its
 // entry's callback_url, else security.callback_url. The login start has to
-// be on the host the identity provider calls back to (the gothic handshake
-// cookie is set there)
+// be on the host the identity provider calls back to (the binding cookie
+// is set there)
 func (s *OAuthManager) getProviderCallback(provider string) string {
 	s.providerMu.RLock()
 	callback, ok := s.providerCallbacks[provider]
@@ -369,31 +354,13 @@ func (s *OAuthManager) getProviderCallback(provider string) string {
 }
 
 func (s *OAuthManager) RegisterRoutes(csrfMiddleware *http.CrossOriginProtection, mux *chi.Mux) {
-	mux.Get(types.INTERNAL_URL_PREFIX+"/auth/{provider}/login", func(w http.ResponseWriter, r *http.Request) {
-		// Start the provider login only for a pending login state created by
-		// beginLogin: gothic stores a session row per start, which an
-		// unauthenticated caller must not be able to allocate at will. The
-		// state stays pending until the callback, so replaying this url
-		// (without the gothic cookie) would still store a row per hit: the
-		// login start limit applies here as well, with its own budget so a
-		// normal login (which also passed beginLogin) is not counted twice
-		if !loginStartAllowed(s.providerStartRate, s.getConfig(), r) {
-			tooManyLoginStarts(w)
-			return
-		}
-		if !s.pendingLoginState(r) {
-			http.Error(w, "error matching session state, start the login again", http.StatusBadRequest)
-			return
-		}
-		gothic.BeginAuthHandler(w, r)
-	})
+	mux.Get(types.INTERNAL_URL_PREFIX+"/auth/{provider}/login", s.providerLogin)
 
 	mux.Get(types.INTERNAL_URL_PREFIX+"/auth/{provider}/callback", s.authCallback)
 
 	mux.Get(types.INTERNAL_URL_PREFIX+"/auth/{provider}/redirect", s.redirect)
 
 	mux.Method("POST", types.INTERNAL_URL_PREFIX+"/logout/{provider}", csrfMiddleware.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// gothic.Logout(w, r) needs to be called on the callback domain, so not done
 		// Set user as not authenticated in session
 		providerName := chi.URLParam(r, "provider")
 		cookieName := genCookieName(providerName)
@@ -458,8 +425,8 @@ func (s *OAuthManager) checkAuthInfo(w http.ResponseWriter, r *http.Request, app
 		// An undecodable cookie, or one naming an expired or missing row:
 		// the request is unauthenticated. The cookie is not cleared here
 		// (a request which may not start a login must not change the
-		// browser's cookies, and a navigation gets a fresh pre-auth
-		// session from beginLogin, which replaces it)
+		// browser's cookies; the redirect of a completed login replaces
+		// it)
 		s.Warn().Err(err).Msg("failed to get session, starting login")
 		s.startLogin(w, r, appProvider, requestUrl)
 		return OAuthAuthInfo{}, nil
@@ -537,9 +504,31 @@ func (s *OAuthManager) startLogin(w http.ResponseWriter, r *http.Request, provid
 	s.beginLogin(w, r, providerName, redirectUrl)
 }
 
+// loginCookiePath is the path of the redirect endpoint of a provider, which
+// the login cookies of its logins are scoped to
+func oauthLoginCookiePath(providerName string) string {
+	return types.INTERNAL_URL_PREFIX + "/auth/" + providerName + "/redirect"
+}
+
+// oauthBindingCookiePath is the path of the callback endpoint of a provider,
+// which the binding cookies of its logins are scoped to
+func oauthBindingCookiePath(providerName string) string {
+	return types.INTERNAL_URL_PREFIX + "/auth/" + providerName + "/callback"
+}
+
+// beginLogin starts a login: it stores the state row of the login and sets
+// its login cookie, then sends the browser to the provider login step on the
+// callback domain. The provider session cookie is not read or written: a
+// login start changes nothing another login (or an existing session of
+// another tab) depends on
 func (s *OAuthManager) beginLogin(w http.ResponseWriter, r *http.Request, providerName, redirectUrl string) {
 	if !loginStartAllowed(s.loginRate, s.getConfig(), r) {
 		tooManyLoginStarts(w)
+		return
+	}
+	provider, err := goth.GetProvider(providerName)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("provider %s not configured", providerName), http.StatusInternalServerError)
 		return
 	}
 	sessionId, nonce, err := passwd.GenerateSessionNonce()
@@ -547,12 +536,34 @@ func (s *OAuthManager) beginLogin(w http.ResponseWriter, r *http.Request, provid
 		http.Error(w, "error generating session nonce: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	loginID, err := newLoginID()
+	if err != nil {
+		http.Error(w, "error generating login id: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	sessionId = types.OAUTH_SESSION_KV_PREFIX + sessionId
+	// The state is the session id, encoded in base64
+	state := base64.URLEncoding.EncodeToString([]byte(sessionId))
+
+	// The provider session (the auth URL with the state, and for OIDC the
+	// nonce and PKCE verifier) is created here and kept in the state row, so
+	// the provider login step is a read: reloading it sends the same request
+	// to the provider, and the callback finds the session of its own login
+	// by state. BeginAuth only builds the URL, it does not call the provider
+	providerSession, err := provider.BeginAuth(state)
+	if err != nil {
+		s.Error().Err(err).Str("provider", providerName).Msg("error starting provider login")
+		http.Error(w, "error starting provider login", http.StatusInternalServerError)
+		return
+	}
+
 	stateMap := make(map[string]any)
 	stateMap[AUTH_KEY] = false
 	stateMap[PROVIDER_NAME_KEY] = providerName
 	stateMap[REDIRECT_URL] = redirectUrl
 	stateMap[NONCE_KEY] = nonce
+	stateMap[LOGIN_ID_KEY] = loginID
+	stateMap[PROVIDER_SESSION_KEY] = providerSession.Marshal()
 
 	// Store the state map in the database with the session id as the key
 	expireAt := time.Now().Add(preAuthStateMaxAge)
@@ -562,24 +573,10 @@ func (s *OAuthManager) beginLogin(w http.ResponseWriter, r *http.Request, provid
 		return
 	}
 
-	session, ok := freshPreAuthSession(w, r, s.cookieStore, genCookieName(providerName))
-	if !ok {
-		return
-	}
+	// The login cookie with the nonce (this is on the app domain, not the callback domain)
+	cookieName, _ := loginCookieName(loginID)
+	setPerLoginCookie(w, cookieName, nonce, oauthLoginCookiePath(providerName), s.config.Security.SessionHttpsOnly)
 
-	// Save a cookie with the nonce (this is on the app domain, not the callback domain)
-	session.Values[AUTH_KEY] = false
-	session.Values[PROVIDER_NAME_KEY] = providerName
-	session.Values[NONCE_KEY] = nonce
-	session.Values[REDIRECT_URL] = redirectUrl
-	session.Options.MaxAge = preAuthSessionMaxAge // short-lived until login completes
-	if err := session.Save(r, w); err != nil {
-		http.Error(w, "error saving session: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	// The state is the session id, encoded in base64
-	state := base64.URLEncoding.EncodeToString([]byte(sessionId))
 	authUrl := fmt.Sprintf("%s%s/auth/%s/login?state=%s", s.getProviderCallback(providerName), types.INTERNAL_URL_PREFIX, providerName, state)
 
 	if r.Header.Get("HX-Request") == "true" {
@@ -589,60 +586,134 @@ func (s *OAuthManager) beginLogin(w http.ResponseWriter, r *http.Request, provid
 	}
 }
 
-// pendingLoginState reports whether the request's state names a pre-login
-// entry of this provider (stored by beginLogin, not yet authenticated)
-func (s *OAuthManager) pendingLoginState(r *http.Request) bool {
-	sessionId, err := base64.URLEncoding.DecodeString(r.URL.Query().Get("state"))
+// pendingLoginState returns the pre-login entry (stored by beginLogin, not
+// yet authenticated) the state names for the request's provider
+func (s *OAuthManager) pendingLoginState(r *http.Request, state string) (string, map[string]any, bool) {
+	sessionId, err := base64.URLEncoding.DecodeString(state)
+	// The state is a keystore key: only a pre-login row of this flow may be
+	// read and consumed through it, never a row of another namespace
 	if err != nil || !strings.HasPrefix(string(sessionId), types.OAUTH_SESSION_KV_PREFIX) {
-		return false
+		return "", nil, false
 	}
 	stateMap, err := s.db.FetchKV(r.Context(), string(sessionId))
 	if err != nil {
-		return false
+		return "", nil, false
 	}
 	auth, ok := stateValueBool(stateMap, AUTH_KEY)
 	provider, _ := stateValueString(stateMap, PROVIDER_NAME_KEY)
-	return ok && !auth && provider == chi.URLParam(r, "provider")
+	if !ok || auth || provider != chi.URLParam(r, "provider") {
+		return "", nil, false
+	}
+	return string(sessionId), stateMap, true
+}
+
+// providerLogin is the provider login step, on the callback domain: it sets
+// the binding cookie of the login and redirects to the provider's login
+// page. It only reads the state row of a pending login created by
+// beginLogin, an unauthenticated caller cannot allocate anything through it.
+// Reloading the url repeats the same redirect and cookie. The login start
+// limit applies with its own budget, so a normal login (which also passed
+// beginLogin) is not counted twice
+func (s *OAuthManager) providerLogin(w http.ResponseWriter, r *http.Request) {
+	if !loginStartAllowed(s.providerStartRate, s.getConfig(), r) {
+		tooManyLoginStarts(w)
+		return
+	}
+	providerName := chi.URLParam(r, "provider")
+	state := r.URL.Query().Get("state")
+	_, stateMap, ok := s.pendingLoginState(r, state)
+	if !ok {
+		http.Error(w, "error matching session state, start the login again", http.StatusBadRequest)
+		return
+	}
+	authUrl, err := providerAuthURL(providerName, stateMap)
+	if err != nil {
+		// A row without a provider session is a login started before an
+		// upgrade, or the provider was removed since
+		s.Warn().Err(err).Str("provider", providerName).Msg("no provider session for the login state")
+		http.Error(w, "error matching session state, start the login again", http.StatusBadRequest)
+		return
+	}
+	setPerLoginCookie(w, bindingCookieName(state), bindingCookieValue(s.bindingKey, providerName, state),
+		oauthBindingCookiePath(providerName), s.config.Security.SessionHttpsOnly)
+	http.Redirect(w, r, authUrl, http.StatusTemporaryRedirect)
+}
+
+// providerAuthURL returns the provider login url of the provider session
+// stored in a pre-login state row
+func providerAuthURL(providerName string, stateMap map[string]any) (string, error) {
+	provider, err := goth.GetProvider(providerName)
+	if err != nil {
+		return "", err
+	}
+	marshaled, ok := stateValueString(stateMap, PROVIDER_SESSION_KEY)
+	if !ok || marshaled == "" {
+		return "", errors.New("login state has no provider session")
+	}
+	providerSession, err := provider.UnmarshalSession(marshaled)
+	if err != nil {
+		return "", err
+	}
+	return providerSession.GetAuthURL()
+}
+
+// completeProviderAuth completes the provider login of a callback: the
+// provider session stored for this login is authorized with the callback's
+// parameters (the code exchange) and the user is fetched. The tokens stay in
+// memory, they are not stored. A variable so tests can stand in for the
+// identity provider
+var completeProviderAuth = func(providerName, marshaledSession string, params url.Values) (goth.User, error) {
+	provider, err := goth.GetProvider(providerName)
+	if err != nil {
+		return goth.User{}, err
+	}
+	if marshaledSession == "" {
+		return goth.User{}, errors.New("login state has no provider session")
+	}
+	providerSession, err := provider.UnmarshalSession(marshaledSession)
+	if err != nil {
+		return goth.User{}, err
+	}
+	if _, err = providerSession.Authorize(provider, params); err != nil {
+		return goth.User{}, err
+	}
+	return provider.FetchUser(providerSession)
 }
 
 func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
-	state := gothic.GetState(r)
+	state := r.URL.Query().Get("state")
 	if state == "" {
 		http.Error(w, "state is required", http.StatusBadRequest)
 		return
 	}
-	sessionId, err := base64.URLEncoding.DecodeString(state)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	// The state is a keystore key: only a pre-login row of this flow may be
-	// read and consumed through it, never a row of another namespace
-	if !strings.HasPrefix(string(sessionId), types.OAUTH_SESSION_KV_PREFIX) {
-		http.Error(w, "error matching session state", http.StatusBadRequest)
+	providerName := chi.URLParam(r, "provider")
+
+	// The login is looked up by its own state: a callback which fails (an
+	// unknown, expired or already completed state, a wrong browser, an error
+	// at the provider) touches nothing of another login in flight
+	sessionId, stateMap, ok := s.pendingLoginState(r, state)
+	if !ok {
+		http.Error(w, "error matching session state, start the login again", http.StatusBadRequest)
 		return
 	}
 
-	user, err := gothic.CompleteUserAuth(w, r)
+	// The callback completes only in a browser which went through the
+	// provider login step for this state. The session is bound to the
+	// browser which started the login by the redirect endpoint (the login
+	// cookie); this check stops a callback url opened elsewhere before the
+	// code is exchanged
+	if !perLoginCookieMatches(r, bindingCookieName(state), bindingCookieValue(s.bindingKey, providerName, state)) {
+		http.Error(w, "error matching session state, start the login again", http.StatusBadRequest)
+		return
+	}
+
+	marshaledSession, _ := stateValueString(stateMap, PROVIDER_SESSION_KEY)
+	user, err := completeProviderAuth(providerName, marshaledSession, r.URL.Query())
 	if err != nil {
 		// The provider's error can echo its token endpoint response: logged,
 		// not returned to the anonymous caller
 		s.Warn().Err(err).Msg("failed to complete user auth")
 		http.Error(w, "login with the identity provider failed", http.StatusInternalServerError)
-		return
-	}
-
-	stateMap, err := s.db.FetchKV(r.Context(), string(sessionId))
-	if err != nil {
-		s.Error().Err(err).Msg("error fetching login state")
-		http.Error(w, "error fetching login state", http.StatusInternalServerError)
-		return
-	}
-
-	providerName := chi.URLParam(r, "provider")
-	stateProviderName, ok := stateValueString(stateMap, PROVIDER_NAME_KEY)
-	if !ok || stateProviderName != providerName {
-		http.Error(w, "error matching session state", http.StatusInternalServerError)
 		return
 	}
 
@@ -664,12 +735,6 @@ func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 				hostedDomain, providerConfig.HostedDomain), http.StatusForbidden)
 			return
 		}
-	}
-
-	auth, ok := stateValueBool(stateMap, AUTH_KEY)
-	if !ok || auth {
-		http.Error(w, "error matching session state, expected auth to be false", http.StatusInternalServerError)
-		return
 	}
 
 	stateMap[USER_ID_KEY] = user.UserID
@@ -721,6 +786,7 @@ func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	userId := ""
 	for _, key := range lookupKeys {
+		var ok bool
 		userId, ok = stateMap[key].(string)
 		if ok && userId != "" {
 			break
@@ -784,7 +850,7 @@ func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 	// flow - in the legitimate flow the same browser holds both. Consuming the
 	// old key first is the atomic gate: a replayed or concurrent callback for
 	// the same state cannot mint a second completion token
-	completeId, err := s.rotateLoginState(r, string(sessionId), stateMap, userId, groups)
+	completeId, err := s.rotateLoginState(r, sessionId, stateMap, userId, groups)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -793,10 +859,12 @@ func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "error matching session state, login already completed", http.StatusBadRequest)
 		return
 	}
-	state = base64.URLEncoding.EncodeToString([]byte(completeId))
+	// The binding cookie of the (pre-login) state is done with
+	clearPerLoginCookie(w, bindingCookieName(state), oauthBindingCookiePath(providerName), s.config.Security.SessionHttpsOnly)
+	completeState := base64.URLEncoding.EncodeToString([]byte(completeId))
 
 	// Redirect to the auth/redirect url on the original app domain, so that the required cookie can be set on the app domain
-	redirectAppDomain := redirectParsed.Scheme + "://" + redirectParsed.Host + types.INTERNAL_URL_PREFIX + "/auth/" + providerName + "/redirect?state=" + state
+	redirectAppDomain := redirectParsed.Scheme + "://" + redirectParsed.Host + types.INTERNAL_URL_PREFIX + "/auth/" + providerName + "/redirect?state=" + completeState
 	http.Redirect(w, r, redirectAppDomain, http.StatusFound)
 }
 
@@ -834,6 +902,8 @@ func (s *OAuthManager) rotateLoginState(r *http.Request, sessionId string, state
 	stateMap[AUTH_KEY] = true
 	stateMap[USER_KEY] = userId
 	stateMap[GROUPS_KEY] = groups
+	// The provider session (PKCE verifier, OIDC nonce) is done with
+	delete(stateMap, PROVIDER_SESSION_KEY)
 	expireAt := time.Now().Add(completeTokenMaxAge)
 	if err := s.db.StoreKV(r.Context(), completeId, stateMap, &expireAt); err != nil {
 		return "", fmt.Errorf("error storing state: %w", err)
@@ -897,6 +967,13 @@ func azureVerifiedEmail(providerName string, user goth.User) (string, bool) {
 	return upn, true
 }
 
+// redirect completes a login on the app domain: for the browser presenting
+// the login cookie of the completion token's login, it stores the
+// authenticated session and returns to the page the login was started for.
+//
+// A failed check changes no cookie and no row: this is a GET any site can
+// navigate to, so it must not be able to log the user out or to cancel a
+// login in flight
 func (s *OAuthManager) redirect(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	if state == "" {
@@ -904,22 +981,6 @@ func (s *OAuthManager) redirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	providerName := chi.URLParam(r, "provider")
-	cookieName := genCookieName(providerName)
-	session, err := s.cookieStore.Get(r, cookieName)
-	if err != nil {
-		http.Error(w, "error getting session: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	// A failed check leaves the session alone: this is a GET any site can
-	// navigate to (the Lax cookie comes along), so deleting the session on
-	// error would let a cross-site link log the user out; a stale pre-auth
-	// cookie expires on its own
-	nonceFromCookie, ok := sessionValueString(session, NONCE_KEY)
-	if !ok {
-		http.Error(w, "error matching session, nonce not found", http.StatusBadRequest)
-		return
-	}
 	sessionIdBytes, err := base64.URLEncoding.DecodeString(state)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -931,58 +992,52 @@ func (s *OAuthManager) redirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get the state map, delete the entry from database, validate state, set the session values
+	// Get the state map, validate state, delete the entry from database, set the session values
 	// in the cookie and then redirect to original url
 	stateMap, err := s.db.FetchKV(r.Context(), sessionId)
 	if err != nil {
-		s.Error().Err(err).Msg("error fetching login state")
-		http.Error(w, "error fetching login state", http.StatusInternalServerError)
+		http.Error(w, "error matching session state, start the login again", http.StatusBadRequest)
 		return
 	}
 
-	auth, ok := stateMap[AUTH_KEY].(bool)
-	if !ok {
-		http.Error(w, "error matching session, auth not found", http.StatusInternalServerError)
+	auth, ok := stateValueBool(stateMap, AUTH_KEY)
+	if !ok || !auth {
+		http.Error(w, "error matching session, expected auth to be true", http.StatusBadRequest)
 		return
 	}
-	if !auth {
-		http.Error(w, "error matching session, expected auth to be true", http.StatusInternalServerError)
-		return
-	}
-
-	redirectUrl, ok := session.Values[REDIRECT_URL].(string)
-	if !ok {
-		http.Error(w, "error matching session, redirect url not found", http.StatusInternalServerError)
-		return
-	}
-
 	stateProviderName, ok := stateValueString(stateMap, PROVIDER_NAME_KEY)
+	if !ok || stateProviderName != providerName {
+		http.Error(w, "error matching session state", http.StatusBadRequest)
+		return
+	}
+	// The redirect url of the row was checked by the callback
+	// (completionRedirectAllowed) before the completion token was issued
+	redirectUrl, ok := stateValueString(stateMap, REDIRECT_URL)
 	if !ok {
 		http.Error(w, "error matching session state", http.StatusBadRequest)
 		return
 	}
-	stateRedirectURL, ok := stateValueString(stateMap, REDIRECT_URL)
+	userID, ok := stateValueString(stateMap, USER_KEY)
 	if !ok {
 		http.Error(w, "error matching session state", http.StatusBadRequest)
 		return
 	}
-	if stateProviderName != providerName || stateRedirectURL != redirectUrl {
-		http.Error(w, "error matching session state", http.StatusInternalServerError)
+	groups, ok := stateValueStringSlice(stateMap, GROUPS_KEY)
+	if !ok {
+		http.Error(w, "error matching session state", http.StatusBadRequest)
 		return
 	}
 
-	stateNonce, ok := stateValueString(stateMap, NONCE_KEY)
+	// The browser has to hold the login cookie of this login, with the nonce
+	// of the row: the completion token alone does not mint a session
+	loginCookie, ok := checkLoginCookie(r, stateMap)
 	if !ok {
-		http.Error(w, "error matching session state", http.StatusBadRequest)
-		return
-	}
-	if subtle.ConstantTimeCompare([]byte(stateNonce), []byte(nonceFromCookie)) != 1 {
-		http.Error(w, "error matching session state, nonce mismatch", http.StatusInternalServerError)
+		loginCookieMissing(w, redirectUrl)
 		return
 	}
 
 	// Consume the single-use state entry only after the caller has proven (via the
-	// nonce cookie) that it owns this login, so a leaked state token alone cannot
+	// login cookie) that it owns this login, so a leaked state token alone cannot
 	// delete another user's in-flight login state.
 	consumed, err := s.db.DeleteKVIfPresent(r.Context(), sessionId)
 	if err != nil {
@@ -994,41 +1049,27 @@ func (s *OAuthManager) redirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Update the session cookie to authenticated, with the new values
-	userID, ok := stateValueString(stateMap, USER_KEY)
+	// The authenticated session is always a new one, with a new id
+	session, ok := newAuthenticatedSession(w, r, s.cookieStore, s.db, genCookieName(providerName))
 	if !ok {
-		http.Error(w, "error matching session state", http.StatusBadRequest)
 		return
 	}
-	groups, ok := stateValueStringSlice(stateMap, GROUPS_KEY)
-	if !ok {
-		http.Error(w, "error matching session state", http.StatusBadRequest)
-		return
-	}
-	// Rotate the session id on the unauthenticated->authenticated transition to
-	// prevent session fixation (a fixated pre-auth cookie must not remain valid).
-	session.ID = ""
 	session.Values[AUTH_KEY] = true
 	session.Values[USER_KEY] = userID
 	session.Values[PROVIDER_NAME_KEY] = providerName
 	session.Values[GROUPS_KEY] = groups
 	if userSubject, ok := stateValueString(stateMap, USER_ID_KEY); ok {
 		session.Values[USER_ID_KEY] = userSubject
-	} else {
-		delete(session.Values, USER_ID_KEY)
 	}
 	if userEmail, ok := stateValueString(stateMap, USER_EMAIL_KEY); ok {
 		session.Values[USER_EMAIL_KEY] = userEmail
-	} else {
-		delete(session.Values, USER_EMAIL_KEY)
 	}
-	delete(session.Values, REDIRECT_URL)
-	delete(session.Values, NONCE_KEY)
 	markSessionLogin(session, s.getConfig().Security.SessionAbsoluteMaxAge, redirectUrl)
 	if err = session.Save(r, w); err != nil {
 		http.Error(w, "error saving session: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	clearPerLoginCookie(w, loginCookie, oauthLoginCookiePath(providerName), s.config.Security.SessionHttpsOnly)
 
 	http.Redirect(w, r, redirectUrl, http.StatusFound)
 }

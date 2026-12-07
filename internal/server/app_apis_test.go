@@ -711,7 +711,7 @@ func TestStripOpenRunCookiesRemovesHeaderWhenOnlyOpenRunCookiesRemain(t *testing
 	t.Parallel()
 
 	req := httptest.NewRequest(http.MethodGet, "https://example.com/myapp", nil)
-	req.Header.Add("Cookie", "github_openrun_session=drop1; _gothic_session=drop2")
+	req.Header.Add("Cookie", "github_openrun_session=drop1; _gothic_session=drop2; openrun_login_abc=drop3; openrun_cb_0123=drop4")
 
 	stripOpenRunCookies(req)
 

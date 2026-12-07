@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/markbates/goth"
-	"github.com/markbates/goth/gothic"
 )
 
 // A session is bound to the host its login was completed for: a login
@@ -20,11 +19,11 @@ func TestOAuthSessionBoundToHost(t *testing.T) {
 	manager.redirectHostAllowed = func(host string) bool {
 		return host == "tools.customer.com" || host == "tools.stage.customer.com"
 	}
-	orig := gothic.CompleteUserAuth
-	gothic.CompleteUserAuth = func(http.ResponseWriter, *http.Request) (goth.User, error) {
+	orig := completeProviderAuth
+	completeProviderAuth = func(string, string, url.Values) (goth.User, error) {
 		return goth.User{UserID: "user-subject", Email: "user@example.com", RawData: map[string]any{}}, nil
 	}
-	t.Cleanup(func() { gothic.CompleteUserAuth = orig })
+	t.Cleanup(func() { completeProviderAuth = orig })
 
 	// Login started on the stage host
 	r := httptest.NewRequest(http.MethodGet, "https://tools.stage.customer.com/", nil)
@@ -38,7 +37,7 @@ func TestOAuthSessionBoundToHost(t *testing.T) {
 	loginURL, _ := url.Parse(w.Header().Get("Location"))
 
 	w = httptest.NewRecorder()
-	manager.authCallback(w, oauthProviderRequest("/auth/github/callback?state="+loginURL.Query().Get("state")))
+	manager.authCallback(w, oauthCallbackRequest(manager, loginURL.Query().Get("state")))
 	if w.Code != http.StatusFound {
 		t.Fatalf("callback: %d %s", w.Code, w.Body.String())
 	}

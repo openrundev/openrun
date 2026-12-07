@@ -16,7 +16,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/markbates/goth"
-	"github.com/markbates/goth/gothic"
 	"github.com/openrundev/openrun/internal/testutil"
 	"github.com/openrundev/openrun/internal/types"
 	"github.com/rs/zerolog"
@@ -81,9 +80,9 @@ func TestAuthCallbackOIDCEmailPolicy(t *testing.T) {
 
 			user := tc.user
 			user.Provider = "oidc_company"
-			originalComplete := gothic.CompleteUserAuth
-			gothic.CompleteUserAuth = func(http.ResponseWriter, *http.Request) (goth.User, error) { return user, nil }
-			t.Cleanup(func() { gothic.CompleteUserAuth = originalComplete })
+			originalComplete := completeProviderAuth
+			completeProviderAuth = func(string, string, url.Values) (goth.User, error) { return user, nil }
+			t.Cleanup(func() { completeProviderAuth = originalComplete })
 
 			preAuthID := types.OAUTH_SESSION_KV_PREFIX + "login"
 			expireAt := time.Now().Add(preAuthStateMaxAge)
@@ -93,6 +92,7 @@ func TestAuthCallbackOIDCEmailPolicy(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, "/auth/oidc_company/callback?state="+base64.URLEncoding.EncodeToString([]byte(preAuthID)), nil)
 			rctx := chi.NewRouteContext()
 			rctx.URLParams.Add("provider", "oidc_company")
+			r.AddCookie(oauthBindingCookie(manager, "oidc_company", base64.URLEncoding.EncodeToString([]byte(preAuthID))))
 			w := httptest.NewRecorder()
 			manager.authCallback(w, r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx)))
 			testutil.AssertEqualsInt(t, "callback status", http.StatusFound, w.Code)

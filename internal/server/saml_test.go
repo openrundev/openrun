@@ -402,30 +402,16 @@ func TestSAMLManager_Routes_RedirectSuccess(t *testing.T) {
 		SESSION_INDEX_KEY: "session123",
 		REDIRECT_URL:      "http://example.com/app",
 		NONCE_KEY:         "nonce123",
+		LOGIN_ID_KEY:      testLoginID,
 	}
 	err := db.StoreKV(context.Background(), sessionId, stateMap, nil)
 	testutil.AssertNoError(t, err)
 
-	// Create request with session cookie
 	relayEncoded := base64.URLEncoding.EncodeToString([]byte(sessionId))
 	req := httptest.NewRequest(http.MethodGet, "/_openrun/sso/saml_okta/redirect?relay="+relayEncoded, nil)
+	// The login cookie of the browser, with the nonce
+	req.AddCookie(testLoginCookie("nonce123"))
 	w := httptest.NewRecorder()
-
-	// Set up session cookie with nonce
-	session, err := cookieStore.Get(req, "saml_okta_openrun_saml_session")
-	testutil.AssertNoError(t, err)
-	session.Values[NONCE_KEY] = "nonce123"
-	session.Values[REDIRECT_URL] = "http://example.com/app"
-	err = session.Save(req, w)
-	testutil.AssertNoError(t, err)
-
-	// Copy cookies from response to request
-	for _, cookie := range w.Result().Cookies() {
-		req.AddCookie(cookie)
-	}
-
-	// Reset response writer
-	w = httptest.NewRecorder()
 
 	// Test successful redirect through router
 	mux.ServeHTTP(w, req)
@@ -468,30 +454,16 @@ func TestSAMLManager_Routes_RedirectNonceMismatch(t *testing.T) {
 		SESSION_INDEX_KEY: "session123",
 		REDIRECT_URL:      "http://example.com/app",
 		NONCE_KEY:         "nonce123",
+		LOGIN_ID_KEY:      testLoginID,
 	}
 	err := db.StoreKV(context.Background(), sessionId, stateMap, nil)
 	testutil.AssertNoError(t, err)
 
-	// Create request with session cookie with different nonce
 	relayEncoded := base64.URLEncoding.EncodeToString([]byte(sessionId))
 	req := httptest.NewRequest(http.MethodGet, "/_openrun/sso/saml_okta/redirect?relay="+relayEncoded, nil)
+	// The login cookie of the browser, with another nonce
+	req.AddCookie(testLoginCookie("wrong_nonce"))
 	w := httptest.NewRecorder()
-
-	// Set up session cookie with wrong nonce
-	session, err := cookieStore.Get(req, "saml_okta_openrun_saml_session")
-	testutil.AssertNoError(t, err)
-	session.Values[NONCE_KEY] = "wrong_nonce"
-	session.Values[REDIRECT_URL] = "http://example.com/app"
-	err = session.Save(req, w)
-	testutil.AssertNoError(t, err)
-
-	// Copy cookies from response to request
-	for _, cookie := range w.Result().Cookies() {
-		req.AddCookie(cookie)
-	}
-
-	// Reset response writer
-	w = httptest.NewRecorder()
 
 	// Test redirect with nonce mismatch
 	mux.ServeHTTP(w, req)
@@ -499,7 +471,14 @@ func TestSAMLManager_Routes_RedirectNonceMismatch(t *testing.T) {
 	resp := w.Result()
 	defer resp.Body.Close() //nolint:errcheck
 
-	testutil.AssertEqualsInt(t, "status code", http.StatusInternalServerError, resp.StatusCode)
+	testutil.AssertEqualsInt(t, "status code", http.StatusBadRequest, resp.StatusCode)
+	// A refused redirect changes no cookie and keeps the completion row
+	if len(resp.Cookies()) != 0 {
+		t.Fatalf("refused redirect set cookies: %v", resp.Cookies())
+	}
+	if _, err := db.FetchKV(context.Background(), sessionId); err != nil {
+		t.Fatalf("refused redirect consumed the completion row: %v", err)
+	}
 }
 
 func TestSAMLManager_Routes_RedirectInvalidRelayBase64(t *testing.T) {
@@ -515,20 +494,8 @@ func TestSAMLManager_Routes_RedirectInvalidRelayBase64(t *testing.T) {
 	manager.RegisterRoutes(mux)
 
 	req := httptest.NewRequest(http.MethodGet, "/_openrun/sso/saml_okta/redirect?relay=invalid!!!", nil)
+	req.AddCookie(testLoginCookie("nonce123"))
 	w := httptest.NewRecorder()
-
-	session, err := cookieStore.Get(req, "saml_okta_openrun_saml_session")
-	testutil.AssertNoError(t, err)
-	session.Values[NONCE_KEY] = "nonce123"
-	session.Values[REDIRECT_URL] = "http://example.com/app"
-	err = session.Save(req, w)
-	testutil.AssertNoError(t, err)
-
-	for _, cookie := range w.Result().Cookies() {
-		req.AddCookie(cookie)
-	}
-
-	w = httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
 
 	resp := w.Result()
@@ -549,7 +516,7 @@ func TestSAMLManager_Routes_RedirectInvalidNonceType(t *testing.T) {
 	mux := chi.NewRouter()
 	manager.RegisterRoutes(mux)
 
-	sessionId := "saml_session_invalid_nonce"
+	sessionId := types.SAML_SESSION_KV_PREFIX + "invalid_nonce"
 	stateMap := map[string]any{
 		AUTH_KEY:          true,
 		PROVIDER_NAME_KEY: "saml_okta",
@@ -557,33 +524,26 @@ func TestSAMLManager_Routes_RedirectInvalidNonceType(t *testing.T) {
 		GROUPS_KEY:        []any{"group1"},
 		SESSION_INDEX_KEY: "session123",
 		REDIRECT_URL:      "http://example.com/app",
-		NONCE_KEY:         "nonce123",
+		NONCE_KEY:         []any{"nonce123"},
+		LOGIN_ID_KEY:      testLoginID,
 	}
 	err := db.StoreKV(context.Background(), sessionId, stateMap, nil)
 	testutil.AssertNoError(t, err)
 
-	relayEncoded := "c2FtbF9zZXNzaW9uX2ludmFsaWRfbm9uY2U="
+	relayEncoded := base64.URLEncoding.EncodeToString([]byte(sessionId))
 	req := httptest.NewRequest(http.MethodGet, "/_openrun/sso/saml_okta/redirect?relay="+relayEncoded, nil)
+	req.AddCookie(testLoginCookie("nonce123"))
 	w := httptest.NewRecorder()
-
-	session, err := cookieStore.Get(req, "saml_okta_openrun_saml_session")
-	testutil.AssertNoError(t, err)
-	session.Values[NONCE_KEY] = []string{"nonce123"}
-	session.Values[REDIRECT_URL] = "http://example.com/app"
-	err = session.Save(req, w)
-	testutil.AssertNoError(t, err)
-
-	for _, cookie := range w.Result().Cookies() {
-		req.AddCookie(cookie)
-	}
-
-	w = httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
 
 	resp := w.Result()
 	defer resp.Body.Close() //nolint:errcheck
 
 	testutil.AssertEqualsInt(t, "status code", http.StatusBadRequest, resp.StatusCode)
+	// Refused on the row's content, which is left in place
+	if _, err := db.FetchKV(context.Background(), sessionId); err != nil {
+		t.Fatalf("refused redirect consumed the completion row: %v", err)
+	}
 }
 
 func TestSAMLManager_Routes_RedirectInvalidStateProviderType(t *testing.T) {
@@ -598,7 +558,7 @@ func TestSAMLManager_Routes_RedirectInvalidStateProviderType(t *testing.T) {
 	mux := chi.NewRouter()
 	manager.RegisterRoutes(mux)
 
-	sessionId := "saml_session_invalid_provider"
+	sessionId := types.SAML_SESSION_KV_PREFIX + "invalid_provider"
 	stateMap := map[string]any{
 		AUTH_KEY:          true,
 		PROVIDER_NAME_KEY: []any{"saml_okta"},
@@ -607,32 +567,25 @@ func TestSAMLManager_Routes_RedirectInvalidStateProviderType(t *testing.T) {
 		SESSION_INDEX_KEY: "session123",
 		REDIRECT_URL:      "http://example.com/app",
 		NONCE_KEY:         "nonce123",
+		LOGIN_ID_KEY:      testLoginID,
 	}
 	err := db.StoreKV(context.Background(), sessionId, stateMap, nil)
 	testutil.AssertNoError(t, err)
 
-	relayEncoded := "c2FtbF9zZXNzaW9uX2ludmFsaWRfcHJvdmlkZXI="
+	relayEncoded := base64.URLEncoding.EncodeToString([]byte(sessionId))
 	req := httptest.NewRequest(http.MethodGet, "/_openrun/sso/saml_okta/redirect?relay="+relayEncoded, nil)
+	req.AddCookie(testLoginCookie("nonce123"))
 	w := httptest.NewRecorder()
-
-	session, err := cookieStore.Get(req, "saml_okta_openrun_saml_session")
-	testutil.AssertNoError(t, err)
-	session.Values[NONCE_KEY] = "nonce123"
-	session.Values[REDIRECT_URL] = "http://example.com/app"
-	err = session.Save(req, w)
-	testutil.AssertNoError(t, err)
-
-	for _, cookie := range w.Result().Cookies() {
-		req.AddCookie(cookie)
-	}
-
-	w = httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
 
 	resp := w.Result()
 	defer resp.Body.Close() //nolint:errcheck
 
 	testutil.AssertEqualsInt(t, "status code", http.StatusBadRequest, resp.StatusCode)
+	// Refused on the row's content, which is left in place
+	if _, err := db.FetchKV(context.Background(), sessionId); err != nil {
+		t.Fatalf("refused redirect consumed the completion row: %v", err)
+	}
 }
 
 func TestSAMLManager_Routes_LogoutProviderNotFound(t *testing.T) {
@@ -868,7 +821,10 @@ func TestSAMLBackgroundRequestKeepsPendingLogin(t *testing.T) {
 		t.Fatalf("login state %v", state)
 	}
 	preAuthCookies := w.Result().Cookies()
-	providerCookie(t, preAuthCookies, genSAMLCookieName(provider))
+	if len(preAuthCookies) != 1 || !strings.HasPrefix(preAuthCookies[0].Name, types.LOGIN_COOKIE_PREFIX) ||
+		preAuthCookies[0].Path != types.INTERNAL_URL_PREFIX+"/sso/"+provider+"/redirect" {
+		t.Fatalf("expected only the login cookie, got %v", preAuthCookies)
+	}
 	rows := len(db.store)
 
 	// Background requests with the pre-auth cookie: refused, nothing changes
@@ -903,7 +859,7 @@ func TestSAMLBackgroundRequestKeepsPendingLogin(t *testing.T) {
 	testutil.AssertNoError(t, db.DeleteKV(t.Context(), stateId))
 	testutil.AssertNoError(t, db.StoreKV(t.Context(), completeId, map[string]any{
 		AUTH_KEY: true, PROVIDER_NAME_KEY: provider, REDIRECT_URL: appURL, NONCE_KEY: nonce,
-		USER_KEY: "alice@example.com", GROUPS_KEY: []any{"dev"}, SESSION_INDEX_KEY: "idx-1",
+		USER_KEY: "alice@example.com", GROUPS_KEY: []any{"dev"}, SESSION_INDEX_KEY: "idx-1", LOGIN_ID_KEY: state[LOGIN_ID_KEY],
 	}, &expireAt))
 	redirectReq := httptest.NewRequest(http.MethodGet, "https://app.example.com"+types.INTERNAL_URL_PREFIX+"/sso/"+provider+
 		"/redirect?relay="+base64.URLEncoding.EncodeToString([]byte(completeId)), nil)
@@ -927,8 +883,8 @@ func TestSAMLBackgroundRequestKeepsPendingLogin(t *testing.T) {
 		t.Fatalf("authenticated background request: %d %v", w.Code, w.Header())
 	}
 
-	// A navigation with an unusable cookie goes straight into the login
-	// under a fresh pre-auth session
+	// A navigation with an unusable cookie goes straight into the login;
+	// the unusable cookie is left alone, the login has its own cookie
 	w = httptest.NewRecorder()
 	userID, _, err = manager.CheckSAMLAuth(w, navigationRequest(appURL,
 		[]*http.Cookie{{Name: genSAMLCookieName(provider), Value: "garbage"}}), provider)
@@ -936,8 +892,7 @@ func TestSAMLBackgroundRequestKeepsPendingLogin(t *testing.T) {
 	testutil.AssertEqualsString(t, "user", "", userID)
 	testutil.AssertEqualsInt(t, "login redirect", http.StatusFound, w.Code)
 	testutil.AssertStringContains(t, w.Header().Get("Location"), "SAMLRequest=")
-	fresh := providerCookie(t, w.Result().Cookies(), genSAMLCookieName(provider))
-	if fresh.MaxAge <= 0 || fresh.Value == "garbage" {
-		t.Fatalf("pre-auth cookie must be set afresh: %v", fresh)
+	if cookies := w.Result().Cookies(); len(cookies) != 1 || !strings.HasPrefix(cookies[0].Name, types.LOGIN_COOKIE_PREFIX) || cookies[0].MaxAge <= 0 {
+		t.Fatalf("expected only the login cookie, got %v", cookies)
 	}
 }

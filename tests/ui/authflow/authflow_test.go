@@ -28,6 +28,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"os/exec"
@@ -814,5 +815,187 @@ func TestAppLoginSurvivesServiceWorkerUpdate(t *testing.T) {
 	// With the session back the update goes through
 	if result := other.evalString(update); result != "updated" {
 		t.Fatalf("worker update after the login: %s", result)
+	}
+}
+
+// Several logins in flight for one provider in the same browser
+// (openrundev/openrun#122): a second tab opened while the first is at the
+// identity provider, a link opened from chat, a restored browser session.
+// The pending login state was one slot per provider, so the second login
+// replaced the first and both failed. Each login now has its own state row
+// and cookies, and all of them complete.
+
+// The sequence of the report, with SAML: two tabs at the identity provider,
+// the first one returns first
+func TestAppConcurrentLoginsSAML(t *testing.T) {
+	if skipMsg != "" {
+		t.Skip(skipMsg)
+	}
+	if out, err := env.CLI("app", "create", "--approve", "--auth", "saml_test", testenv.TestappSource(), "/samlmulti"); err != nil {
+		t.Fatalf("creating app: %v\n%s", err, out)
+	}
+	b := incognito(t)
+	tabs := []*page{}
+	for range 3 {
+		tab := newContextPage(t, b)
+		tab.open(serverURL + "/samlmulti")
+		tab.waitURLPrefix(idpURL + "/sso") // the login is in flight
+		tabs = append(tabs, tab)
+	}
+	// The tabs return in another order than they started
+	for _, i := range []int{1, 0, 2} {
+		tab := tabs[i]
+		// rod's input waits for an animation frame, which only a foreground
+		// page gets
+		if _, err := tab.Activate(); err != nil {
+			t.Fatal(err)
+		}
+		tab.samlIdPLogin()
+		tab.waitURLPrefix(serverURL + "/samlmulti")
+		tab.mustContain("Test app body")
+	}
+	// Every tab is signed in
+	for _, tab := range tabs {
+		tab.open(serverURL + "/samlmulti")
+		tab.waitURLPrefix(serverURL + "/samlmulti")
+		tab.mustContain("Test app body")
+	}
+}
+
+// Tabs opened at the same moment (a restored browser session), with OIDC:
+// the logins start concurrently in a browser without any cookie
+func TestAppSimultaneousLoginsOIDC(t *testing.T) {
+	if skipMsg != "" {
+		t.Skip(skipMsg)
+	}
+	if out, err := env.CLI("app", "create", "--approve", "--auth", "oidc_test", testenv.TestappSource(), "/oidcmulti"); err != nil {
+		t.Fatalf("creating app: %v\n%s", err, out)
+	}
+	b := incognito(t)
+	const count = 4
+	tabs := []*page{}
+	for range count {
+		queueOIDCUser()
+		tabs = append(tabs, newContextPage(t, b))
+	}
+	errs := make(chan error, count)
+	for _, tab := range tabs {
+		go func() { errs <- tab.Navigate(serverURL + "/oidcmulti") }()
+	}
+	for range count {
+		if err := <-errs; err != nil {
+			t.Fatalf("navigate: %v", err)
+		}
+	}
+	for _, tab := range tabs {
+		tab.waitURLPrefix(serverURL + "/oidcmulti")
+		tab.mustContain("Test app body")
+	}
+}
+
+// loginStepper is a browser stand-in which follows the redirects of a login
+// one request at a time, so that a login can be held at the identity
+// provider while another one starts. Its jar scopes the cookies by host and
+// path as a browser does; the login domain resolves to loopback
+type loginStepper struct {
+	t      *testing.T
+	client *http.Client
+}
+
+func newLoginStepper(t *testing.T) *loginStepper {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialer := &net.Dialer{}
+	transport := &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if host, port, err := net.SplitHostPort(addr); err == nil && host == loginDomain {
+				addr = net.JoinHostPort("127.0.0.1", port)
+			}
+			return dialer.DialContext(ctx, network, addr)
+		},
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+	return &loginStepper{t: t, client: &http.Client{Transport: transport, Jar: jar,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+}
+
+// follow requests the url as a navigation and follows the redirects until
+// one leaves the openrun server (returned, not requested) or a page is
+// served (its status and body are returned with an empty next url)
+func (s *loginStepper) follow(target string) (next string, status int, body string) {
+	s.t.Helper()
+	for range 10 {
+		req, err := http.NewRequest(http.MethodGet, target, nil)
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		req.Header.Set("Accept", "text/html,*/*;q=0.8")
+		req.Header.Set("Sec-Fetch-Mode", "navigate")
+		req.Header.Set("Sec-Fetch-Dest", "document")
+		resp, err := s.client.Do(req)
+		if err != nil {
+			s.t.Fatalf("get %s: %v", target, err)
+		}
+		content, _ := io.ReadAll(resp.Body)
+		resp.Body.Close() //nolint:errcheck
+		location := resp.Header.Get("Location")
+		if location == "" {
+			return "", resp.StatusCode, string(content)
+		}
+		locationURL, err := resp.Request.URL.Parse(location)
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		target = locationURL.String()
+		if !strings.HasPrefix(target, serverURL) && !strings.HasPrefix(target, loginURL) {
+			return target, resp.StatusCode, ""
+		}
+	}
+	s.t.Fatalf("too many redirects, at %s", target)
+	return "", 0, ""
+}
+
+// The sequence of the report, with OIDC and its per-login PKCE verifier and
+// nonce: the second login starts while the first is at the identity
+// provider, then the first returns, then the second. Before the fix the
+// first callback failed with "state token mismatch" and the second with
+// "could not find a matching session for this request"
+func TestAppConcurrentLoginsOIDC(t *testing.T) {
+	if skipMsg != "" {
+		t.Skip(skipMsg)
+	}
+	if out, err := env.CLI("app", "create", "--approve", "--auth", "oidc_test", testenv.TestappSource(), "/oidcseq"); err != nil {
+		t.Fatalf("creating app: %v\n%s", err, out)
+	}
+	for _, order := range [][]int{{0, 1, 2}, {2, 0, 1}} {
+		browser := newLoginStepper(t)
+		atIdP := []string{}
+		for i := range 3 {
+			next, status, body := browser.follow(fmt.Sprintf("%s/oidcseq/?tab=%d", serverURL, i))
+			if next == "" {
+				t.Fatalf("tab %d did not reach the identity provider: %d %s", i, status, body)
+			}
+			atIdP = append(atIdP, next)
+		}
+		for _, i := range order {
+			queueOIDCUser()
+			next, status, body := browser.follow(atIdP[i])
+			if next != "" || status != http.StatusOK || !strings.Contains(body, "Test app body") {
+				t.Fatalf("order %v: tab %d did not sign in: next %q, status %d\n%s", order, i, next, status, body)
+			}
+		}
+		// A reload of the identity provider page of a completed login does
+		// not sign in again, and does not disturb the session
+		queueOIDCUser()
+		if next, status, _ := browser.follow(atIdP[0]); next != "" || status != http.StatusBadRequest {
+			t.Fatalf("replayed login: next %q, status %d", next, status)
+		}
+		if next, status, body := browser.follow(serverURL + "/oidcseq/"); next != "" || status != http.StatusOK || !strings.Contains(body, "Test app body") {
+			t.Fatalf("session lost after a replayed login: next %q, status %d", next, status)
+		}
 	}
 }

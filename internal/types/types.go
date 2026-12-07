@@ -2284,9 +2284,16 @@ const (
 	COOKIE_SESSION_SECRET_KV    = "cookie_session_secret"
 	COOKIE_SESSION_BLOCK_KEY_KV = "cookie_session_block_key"
 	OPENRUN_COOKIE_MARKER       = "_openrun_"
-	GOTHIC_SESSION_COOKIE       = "_gothic_session"
-	OAUTH_SESSION_COOKIE        = "openrun_session"
-	SAML_SESSION_COOKIE         = "openrun_saml_session"
+	// GOTHIC_SESSION_COOKIE was set on the callback domain by earlier
+	// versions; it is no longer set, but still not forwarded to apps
+	GOTHIC_SESSION_COOKIE = "_gothic_session"
+	OAUTH_SESSION_COOKIE  = "openrun_session"
+	SAML_SESSION_COOKIE   = "openrun_saml_session"
+	// Per-login cookies of the OAuth and SAML flows, followed by an id of
+	// the login: the nonce cookie on the app domain and the binding cookie
+	// on the callback domain
+	LOGIN_COOKIE_PREFIX         = "openrun_login_"
+	LOGIN_BINDING_COOKIE_PREFIX = "openrun_cb_"
 )
 
 const (
