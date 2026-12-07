@@ -117,8 +117,8 @@ func tooManyPasswordFailures(w http.ResponseWriter) {
 
 // loginStartAllowed applies security.login_start_rate_limit (login starts
 // per client IP per minute) to a request starting a login handshake: a
-// start writes keystore rows (the state and the pre-auth session, retained
-// for up to an hour) and, for SAML, signs a request, which an anonymous
+// start writes a keystore row (the login state, retained for up to an
+// hour) and sets a login cookie and, for SAML, signs a request, which an anonymous
 // client must not be able to do at an arbitrary rate
 func loginStartAllowed(limiter *ipRateLimiter, config *types.ServerConfig, r *http.Request) bool {
 	if limiter == nil {

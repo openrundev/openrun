@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/markbates/goth"
-	"github.com/markbates/goth/gothic"
 	"github.com/openrundev/openrun/internal/system"
 	"github.com/openrundev/openrun/internal/testutil"
 	"github.com/openrundev/openrun/internal/types"
@@ -51,9 +50,9 @@ func newFederatedTestServer(t *testing.T, user goth.User) (*Server, *httptest.Se
 	}
 	server.oAuthManager = manager
 	server.samlManager = NewSAMLManager(server.Logger, server.staticConfig, manager.cookieStore, server.db)
-	originalComplete := gothic.CompleteUserAuth
-	gothic.CompleteUserAuth = func(http.ResponseWriter, *http.Request) (goth.User, error) { return user, nil }
-	t.Cleanup(func() { gothic.CompleteUserAuth = originalComplete })
+	originalComplete := completeProviderAuth
+	completeProviderAuth = func(string, string, url.Values) (goth.User, error) { return user, nil }
+	t.Cleanup(func() { completeProviderAuth = originalComplete })
 
 	// A router bound to the configured managers; the AS and callback origin
 	// are this server
@@ -104,6 +103,23 @@ func getRedirect(t *testing.T, client *http.Client, target string) (*http.Respon
 	return resp, resp.Header.Get("Location")
 }
 
+// federatedCallback takes the browser through the provider login step for
+// the state (which sets the binding cookie on the callback origin) and then
+// through the provider's callback (completion stubbed), returning where the
+// callback redirects to
+func federatedCallback(t *testing.T, client *http.Client, ts *httptest.Server, state string) (*http.Response, string) {
+	t.Helper()
+	resp, err := client.Get(ts.URL + "/_openrun/auth/github/login?state=" + url.QueryEscape(state))
+	if err != nil {
+		t.Fatalf("provider login step: %v", err)
+	}
+	resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusTemporaryRedirect || !strings.Contains(resp.Header.Get("Location"), "github.com") {
+		t.Fatalf("provider login step: %d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	return getRedirect(t, client, ts.URL+"/_openrun/auth/github/callback?state="+url.QueryEscape(state))
+}
+
 func TestOAuthFederatedLoginForMCPApp(t *testing.T) {
 	server, ts, client := newFederatedTestServer(t, goth.User{UserID: "sub-1", NickName: "jane",
 		Email: "jane@example.com", RawData: map[string]any{"groups": []any{"dev"}}})
@@ -149,7 +165,7 @@ func TestOAuthFederatedLoginForMCPApp(t *testing.T) {
 	}
 	// 2. The provider calls back (completion stubbed) and the callback
 	// sends the browser to the redirect endpoint on the login origin
-	_, location = getRedirect(t, client, ts.URL+"/_openrun/auth/github/callback?state="+url.QueryEscape(loginURL.Query().Get("state")))
+	_, location = federatedCallback(t, client, ts, loginURL.Query().Get("state"))
 	if !strings.HasPrefix(location, login+"/_openrun/auth/github/redirect?state=") {
 		t.Fatalf("expected redirect endpoint on the login origin, got %s", location)
 	}
@@ -241,7 +257,7 @@ func TestOAuthFederatedLoginForMCPApp(t *testing.T) {
 	// straight to consent
 	_, location = getRedirect(t, client, login+"/_openrun/oauth/authorize?"+form.Encode())
 	loginURL, _ = url.Parse(location)
-	_, location = getRedirect(t, client, ts.URL+"/_openrun/auth/github/callback?state="+url.QueryEscape(loginURL.Query().Get("state")))
+	_, location = federatedCallback(t, client, ts, loginURL.Query().Get("state"))
 	_ = location
 }
 
@@ -281,7 +297,7 @@ func TestOAuthFederatedChooserForSurface(t *testing.T) {
 	// Complete the login and reach consent; a bad RBAC scope is reported
 	// on the form and the request survives for a corrected resubmit
 	loginURL, _ := url.Parse(resp.Header.Get("Location"))
-	_, location := getRedirect(t, client, ts.URL+"/_openrun/auth/github/callback?state="+url.QueryEscape(loginURL.Query().Get("state")))
+	_, location := federatedCallback(t, client, ts, loginURL.Query().Get("state"))
 	_, location = getRedirect(t, client, location)
 	resp, err = client.Get(location)
 	if err != nil {
@@ -595,7 +611,7 @@ func TestOAuthFederatedAuthzBoundToBrowserAndUser(t *testing.T) {
 		t.Fatalf("expected an HttpOnly Secure Lax binding cookie on the authorize path, got %v", resp.Cookies())
 	}
 	loginURL, _ := url.Parse(location)
-	_, location = getRedirect(t, client, ts.URL+"/_openrun/auth/github/callback?state="+url.QueryEscape(loginURL.Query().Get("state")))
+	_, location = federatedCallback(t, client, ts, loginURL.Query().Get("state"))
 	_, continueURL := getRedirect(t, client, location)
 	authzID := strings.TrimPrefix(continueURL, login+"/_openrun/oauth/authorize/continue?authz=")
 
@@ -693,11 +709,11 @@ func TestOAuthFederatedAuthzBoundToBrowserAndUser(t *testing.T) {
 func TestOAuthCallbackRefusesUnservedRedirectHost(t *testing.T) {
 	manager, db := newOAuthSessionTestManager(t)
 	manager.redirectHostAllowed = func(host string) bool { return host == "app.example.com" }
-	originalComplete := gothic.CompleteUserAuth
-	gothic.CompleteUserAuth = func(http.ResponseWriter, *http.Request) (goth.User, error) {
+	originalComplete := completeProviderAuth
+	completeProviderAuth = func(string, string, url.Values) (goth.User, error) {
 		return goth.User{UserID: "victim", Email: "victim@example.com", NickName: "victim"}, nil
 	}
-	t.Cleanup(func() { gothic.CompleteUserAuth = originalComplete })
+	t.Cleanup(func() { completeProviderAuth = originalComplete })
 	for _, tc := range []struct {
 		name, redirect string
 		status         int
@@ -713,7 +729,7 @@ func TestOAuthCallbackRefusesUnservedRedirectHost(t *testing.T) {
 				AUTH_KEY: false, PROVIDER_NAME_KEY: "github", REDIRECT_URL: tc.redirect, NONCE_KEY: "n",
 			}, &expireAt))
 			w := httptest.NewRecorder()
-			manager.authCallback(w, oauthProviderRequest("/auth/github/callback?state="+base64.URLEncoding.EncodeToString([]byte(stateID))))
+			manager.authCallback(w, oauthCallbackRequest(manager, base64.URLEncoding.EncodeToString([]byte(stateID))))
 			testutil.AssertEqualsInt(t, "callback status", tc.status, w.Code)
 			if tc.status != http.StatusFound {
 				// nothing was minted for the refused redirect: no completion
@@ -783,7 +799,7 @@ func TestOAuthFederatedConsentRestartsExpiredLogin(t *testing.T) {
 	// Reach the consent page: authorize, provider login, callback, continue
 	_, location := getRedirect(t, client, login+"/_openrun/oauth/authorize?"+form.Encode())
 	loginURL, _ := url.Parse(location)
-	_, location = getRedirect(t, client, ts.URL+"/_openrun/auth/github/callback?state="+url.QueryEscape(loginURL.Query().Get("state")))
+	_, location = federatedCallback(t, client, ts, loginURL.Query().Get("state"))
 	_, continueURL := getRedirect(t, client, location)
 	authzID := strings.TrimPrefix(continueURL, login+"/_openrun/oauth/authorize/continue?authz=")
 	resp, err := client.Get(continueURL)
@@ -842,12 +858,13 @@ func TestOAuthFederatedConsentRestartsExpiredLogin(t *testing.T) {
 			if !strings.HasPrefix(resp.Header.Get("Location"), ts.URL+"/_openrun/auth/github/login?state=") {
 				t.Fatalf("expected a restart of the provider login, got %s", resp.Header.Get("Location"))
 			}
-			// The restarted login returns to the continue page, under a
-			// fresh pre-auth cookie, and the consent record survives
+			// The restarted login returns to the continue page, with its
+			// own login cookie (the unusable session cookie is left alone),
+			// and the consent record survives
 			_, state := loginStateOf(t, server.db, resp.Header.Get("Location"))
 			testutil.AssertEqualsString(t, "return url", continueURL, state[REDIRECT_URL].(string))
-			if cookie := providerCookie(t, resp.Cookies(), genCookieName("github")); cookie.MaxAge <= 0 || cookie.Value == "no-longer-valid" {
-				t.Fatalf("pre-auth cookie: %v", cookie)
+			if cookies := resp.Cookies(); len(cookies) != 1 || !strings.HasPrefix(cookies[0].Name, types.LOGIN_COOKIE_PREFIX) || cookies[0].MaxAge <= 0 {
+				t.Fatalf("expected only the login cookie, got %v", cookies)
 			}
 			if stored, err := server.fetchOAuthAuthz(t.Context(), authzID); err != nil || stored == nil {
 				t.Fatalf("consent record must survive the restart: %+v %v", stored, err)

@@ -6,6 +6,10 @@ release are in CHANGELOG.md.
 
 ## [Unreleased]
 
+### Fixed
+
+- Several OAuth/OIDC or SAML logins for the same provider can now be in progress in one browser, for example in two tabs or after a browser restores its tabs. Before this, the second login replaced the pending state of the first and both failed with a 500 at the callback. Each login now has its own state and cookies. A login which is in progress while the server is upgraded has to be started again ([#122](https://github.com/openrundev/openrun/issues/122)).
+
 ## [v1.1.5] - 2026-12-06
 
 ### Fixed

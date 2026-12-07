@@ -8,7 +8,6 @@ import (
 	"compress/flate"
 	"context"
 	"crypto"
-	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -49,15 +48,19 @@ import (
 //  2. For apps using SAML, CheckSAMLAuth is called to check if the user is authenticated
 //  3. CheckSAMLAuth verifies the session cookie to see if the user is authenticated. If yes, done
 //  4. If the user is not authenticated, login function is called (API is currently on the app domain)
-//  5. Login creates a sessionid and nonce. Saves entry in DB with sessionid as key and state map as value
-//  6. Login creates a cookie with the nonce and redirect url. Redirects to the SAML provider's login page, with sessionid in RelayState
+//  5. Login creates a sessionid, a nonce and a login id. Saves entry in DB with sessionid as key and state map as value
+//  6. Login sets the login cookie (named by the login id, holding the nonce). Redirects to the SAML provider's login page, with sessionid in RelayState
 //  7. SAML provider's login page redirects to the ACS api on the callback domain, with sessionid in RelayState
 //  8. ACS api validates the sessionid, deletes that DB entry and stores the state map with the user id and groups
 //     info under a new short-lived sessionid (the pre-login sessionid is known to whoever started the flow)
 //  9. ACS api redirects to the redirect API on the app domain, passing the new sessionid in the relay parameter
-//  10. redirect API validates the passed sessionid, nonce from DB statemap against nonce from cookie,
+//  10. redirect API validates the passed sessionid, nonce from DB statemap against nonce from the login cookie,
 //  11. redirect stores the authenticated session, with the user id and groups info and deletes the DB entry
 //  12. Redirects back to original app url, which will again call CheckSAMLAuth and find the authenticated cookie
+//
+// The state of a pending login is keyed by that login (the state row and the
+// login cookie, see login_cookie.go), never by the provider: a browser can
+// have any number of logins in flight for one provider
 const SAML_AUTH_PREFIX = "saml_"
 
 // Bound XML complexity before round-trip validation and signature processing.
@@ -205,8 +208,8 @@ func (s *SAMLManager) checkSAMLAuth(w http.ResponseWriter, r *http.Request, appP
 		// An undecodable cookie, or one naming an expired or missing row:
 		// the request is unauthenticated. The cookie is not cleared here
 		// (a request which may not start a login must not change the
-		// browser's cookies, and a navigation gets a fresh pre-auth
-		// session from login, which replaces it)
+		// browser's cookies; the redirect of a completed login replaces
+		// it)
 		s.Warn().Err(err).Msg("failed to get saml session, starting login")
 		s.startLogin(w, r, appProvider, requestUrl)
 		return "", nil, nil
@@ -613,6 +616,12 @@ func (s *SAMLManager) startLogin(w http.ResponseWriter, r *http.Request, provide
 	s.login(w, r, providerName, redirectUrl)
 }
 
+// samlLoginCookiePath is the path of the redirect endpoint of a provider,
+// which the login cookies of its logins are scoped to
+func samlLoginCookiePath(providerName string) string {
+	return path.Join(types.INTERNAL_URL_PREFIX, "sso", providerName, "redirect")
+}
+
 func (s *SAMLManager) login(w http.ResponseWriter, r *http.Request, providerName, redirectUrl string) {
 	sp := s.getProvider(providerName)
 	if sp == nil {
@@ -630,6 +639,11 @@ func (s *SAMLManager) login(w http.ResponseWriter, r *http.Request, providerName
 		return
 	}
 	sessionId = types.SAML_SESSION_KV_PREFIX + sessionId
+	loginID, err := newLoginID()
+	if err != nil {
+		http.Error(w, "error generating login id: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	// Build the AuthnRequest up front so its ID can be persisted in the state
 	// map and later enforced against the assertion's InResponseTo (anti-replay,
@@ -660,6 +674,7 @@ func (s *SAMLManager) login(w http.ResponseWriter, r *http.Request, providerName
 	stateMap[REDIRECT_URL] = redirectUrl
 	stateMap[NONCE_KEY] = nonce
 	stateMap[REQUEST_ID_KEY] = requestID
+	stateMap[LOGIN_ID_KEY] = loginID
 
 	// Store the state map in the database with the session id as the key
 	expireAt := time.Now().Add(preAuthStateMaxAge)
@@ -669,21 +684,13 @@ func (s *SAMLManager) login(w http.ResponseWriter, r *http.Request, providerName
 		return
 	}
 
-	session, ok := freshPreAuthSession(w, r, s.cookieStore, genSAMLCookieName(providerName))
-	if !ok {
-		return
-	}
-
-	// Save a cookie with the nonce (this is on the app domain, not the callback domain)
-	session.Values[AUTH_KEY] = false
-	session.Values[PROVIDER_NAME_KEY] = providerName
-	session.Values[NONCE_KEY] = nonce
-	session.Values[REDIRECT_URL] = redirectUrl
-	session.Options.MaxAge = preAuthSessionMaxAge // short-lived until login completes
-	if err := session.Save(r, w); err != nil {
-		http.Error(w, "error saving session: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
+	// The login cookie with the nonce (this is on the app domain, not the
+	// callback domain). The state of a pending login is keyed by that login
+	// (see login_cookie.go): the provider session cookie is not read or
+	// written here, so a login start changes nothing another login in
+	// flight, or the session of another tab, depends on
+	cookieName, _ := loginCookieName(loginID)
+	setPerLoginCookie(w, cookieName, nonce, samlLoginCookiePath(providerName), s.config.Security.SessionHttpsOnly)
 
 	// The relay state is the session id, encoded in base64
 	relayState := base64.URLEncoding.EncodeToString([]byte(sessionId))
@@ -924,6 +931,13 @@ func (s *SAMLManager) acs(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, redirectAppDomain, http.StatusFound)
 }
 
+// redirect completes a login on the app domain: for the browser presenting
+// the login cookie of the completion token's login, it stores the
+// authenticated session and returns to the page the login was started for.
+//
+// A failed check changes no cookie and no row: this is a GET any site can
+// navigate to, so it must not be able to log the user out or to cancel a
+// login in flight
 func (s *SAMLManager) redirect(w http.ResponseWriter, r *http.Request) {
 	relayStr := r.URL.Query().Get("relay")
 	if relayStr == "" {
@@ -931,22 +945,6 @@ func (s *SAMLManager) redirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	providerName := chi.URLParam(r, "provider")
-	cookieName := genSAMLCookieName(providerName)
-	session, err := s.cookieStore.Get(r, cookieName)
-	if err != nil {
-		http.Error(w, "error getting session: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	// A failed check leaves the session alone: this is a GET any site can
-	// navigate to (the Lax cookie comes along), so deleting the session on
-	// error would let a cross-site link log the user out; a stale pre-auth
-	// cookie expires on its own
-	nonceFromCookie, ok := sessionValueString(session, NONCE_KEY)
-	if !ok {
-		http.Error(w, "error matching session, nonce not found", http.StatusBadRequest)
-		return
-	}
 	sessionIdBytes, err := base64.URLEncoding.DecodeString(relayStr)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -958,70 +956,31 @@ func (s *SAMLManager) redirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get the state map, delete the entry from database, validate state, set the session values
+	// Get the state map, validate state, delete the entry from database, set the session values
 	// in the cookie and then redirect to original url
 	stateMap, err := s.db.FetchKV(r.Context(), sessionId)
 	if err != nil {
-		s.Error().Err(err).Msg("error fetching login state")
-		http.Error(w, "error fetching login state", http.StatusInternalServerError)
+		http.Error(w, "error matching session state, start the login again", http.StatusBadRequest)
 		return
 	}
 
-	auth, ok := stateMap[AUTH_KEY].(bool)
-	if !ok {
-		http.Error(w, "error matching session, auth not found", http.StatusInternalServerError)
+	auth, ok := stateValueBool(stateMap, AUTH_KEY)
+	if !ok || !auth {
+		http.Error(w, "error matching session, expected auth to be true", http.StatusBadRequest)
 		return
 	}
-	if !auth {
-		http.Error(w, "error matching session, expected auth to be true", http.StatusInternalServerError)
-		return
-	}
-
-	redirectUrl, ok := session.Values[REDIRECT_URL].(string)
-	if !ok {
-		http.Error(w, "error matching session, redirect url not found", http.StatusInternalServerError)
-		return
-	}
-
 	stateProviderName, ok := stateValueString(stateMap, PROVIDER_NAME_KEY)
+	if !ok || stateProviderName != providerName {
+		http.Error(w, "error matching session state", http.StatusBadRequest)
+		return
+	}
+	// The redirect url of the row was checked by the ACS
+	// (completionRedirectAllowed) before the completion token was issued
+	redirectUrl, ok := stateValueString(stateMap, REDIRECT_URL)
 	if !ok {
 		http.Error(w, "error matching session state", http.StatusBadRequest)
 		return
 	}
-	stateRedirectURL, ok := stateValueString(stateMap, REDIRECT_URL)
-	if !ok {
-		http.Error(w, "error matching session state", http.StatusBadRequest)
-		return
-	}
-	if stateProviderName != providerName || stateRedirectURL != redirectUrl {
-		http.Error(w, "error matching session state", http.StatusInternalServerError)
-		return
-	}
-
-	stateNonce, ok := stateValueString(stateMap, NONCE_KEY)
-	if !ok {
-		http.Error(w, "error matching session state", http.StatusBadRequest)
-		return
-	}
-	if subtle.ConstantTimeCompare([]byte(stateNonce), []byte(nonceFromCookie)) != 1 {
-		http.Error(w, "error matching session state, nonce mismatch", http.StatusInternalServerError)
-		return
-	}
-
-	// Consume the single-use state entry only after the caller has proven (via the
-	// nonce cookie) that it owns this login, so a leaked relay token alone cannot
-	// delete another user's in-flight login state.
-	consumed, err := s.db.DeleteKVIfPresent(r.Context(), sessionId)
-	if err != nil {
-		http.Error(w, "error deleting state: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if !consumed {
-		http.Error(w, "error matching session state, login already completed", http.StatusBadRequest)
-		return
-	}
-
-	// Update the session cookie to authenticated, with the new values
 	userID, ok := stateValueString(stateMap, USER_KEY)
 	if !ok {
 		http.Error(w, "error matching session state", http.StatusBadRequest)
@@ -1037,20 +996,44 @@ func (s *SAMLManager) redirect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "error matching session state", http.StatusBadRequest)
 		return
 	}
-	// Rotate the session id on the unauthenticated->authenticated transition to
-	// prevent session fixation (a fixated pre-auth cookie must not remain valid).
-	session.ID = ""
+
+	// The browser has to hold the login cookie of this login, with the nonce
+	// of the row: the completion token alone does not mint a session
+	loginCookie, ok := checkLoginCookie(r, stateMap)
+	if !ok {
+		loginCookieMissing(w, redirectUrl)
+		return
+	}
+
+	// Consume the single-use state entry only after the caller has proven (via the
+	// login cookie) that it owns this login, so a leaked relay token alone cannot
+	// delete another user's in-flight login state.
+	consumed, err := s.db.DeleteKVIfPresent(r.Context(), sessionId)
+	if err != nil {
+		http.Error(w, "error deleting state: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !consumed {
+		http.Error(w, "error matching session state, login already completed", http.StatusBadRequest)
+		return
+	}
+
+	// The authenticated session is always a new one, with a new id
+	session, ok := newAuthenticatedSession(w, r, s.cookieStore, s.db, genSAMLCookieName(providerName))
+	if !ok {
+		return
+	}
 	session.Values[AUTH_KEY] = true
 	session.Values[USER_KEY] = userID
+	session.Values[PROVIDER_NAME_KEY] = providerName
 	session.Values[GROUPS_KEY] = groups
 	session.Values[SESSION_INDEX_KEY] = sessionIndex
-	delete(session.Values, REDIRECT_URL)
-	delete(session.Values, NONCE_KEY)
 	markSessionLogin(session, s.getConfig().Security.SessionAbsoluteMaxAge, redirectUrl)
 	if err = session.Save(r, w); err != nil {
 		http.Error(w, "error saving session: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	clearPerLoginCookie(w, loginCookie, samlLoginCookiePath(providerName), s.config.Security.SessionHttpsOnly)
 
 	http.Redirect(w, r, redirectUrl, http.StatusFound)
 }

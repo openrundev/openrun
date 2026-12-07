@@ -16,63 +16,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/securecookie"
 	"github.com/markbates/goth"
-	"github.com/markbates/goth/gothic"
 	"github.com/openrundev/openrun/internal/testutil"
 	"github.com/openrundev/openrun/internal/types"
 )
-
-func TestGetProviderName(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name      string
-		urlParam  string
-		wantName  string
-		wantError bool
-	}{
-		{
-			name:      "valid provider",
-			urlParam:  "github",
-			wantName:  "github",
-			wantError: false,
-		},
-		{
-			name:      "provider with delimiter",
-			urlParam:  "github_enterprise",
-			wantName:  "github_enterprise",
-			wantError: false,
-		},
-		{
-			name:      "empty provider",
-			urlParam:  "",
-			wantName:  "",
-			wantError: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			r := httptest.NewRequest("GET", "/auth/"+tt.urlParam+"/login", nil)
-
-			rctx := chi.NewRouteContext()
-			if tt.urlParam != "" {
-				rctx.URLParams.Add("provider", tt.urlParam)
-			}
-			r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
-
-			got, err := getProviderName(r)
-			if tt.wantError {
-				if err == nil {
-					t.Errorf("expected error, got nil")
-				}
-			} else {
-				testutil.AssertNoError(t, err)
-				testutil.AssertEqualsString(t, "provider name", tt.wantName, got)
-			}
-		})
-	}
-}
 
 func TestOAuthManagerSetup(t *testing.T) {
 	tests := []struct {
@@ -482,17 +428,16 @@ func TestLogin(t *testing.T) {
 				testutil.AssertStringContains(t, location, "state=")
 			}
 
-			// Verify cookie was set
+			// The login cookie is the only cookie set: the provider session
+			// cookie is not touched by a login start
 			cookies := w.Result().Cookies()
-			cookieFound := false
-			for _, cookie := range cookies {
-				if strings.Contains(cookie.Name, tt.providerName) {
-					cookieFound = true
-					break
-				}
+			if len(cookies) != 1 || !strings.HasPrefix(cookies[0].Name, types.LOGIN_COOKIE_PREFIX) {
+				t.Fatalf("expected only the login cookie to be set, got %v", cookies)
 			}
-			if !cookieFound {
-				t.Error("expected cookie to be set")
+			loginCookie := cookies[0]
+			testutil.AssertEqualsString(t, "login cookie path", types.INTERNAL_URL_PREFIX+"/auth/"+tt.providerName+"/redirect", loginCookie.Path)
+			if !loginCookie.HttpOnly || loginCookie.MaxAge != preAuthSessionMaxAge || loginCookie.SameSite != http.SameSiteLaxMode {
+				t.Fatalf("login cookie attributes: %+v", loginCookie)
 			}
 		})
 	}
@@ -665,7 +610,7 @@ func TestAuthCallbackState(t *testing.T) {
 	}{
 		{"missing", "", http.StatusBadRequest},
 		{"invalid base64", "invalid!!!", http.StatusBadRequest},
-		{"not stored", base64.URLEncoding.EncodeToString([]byte(types.OAUTH_SESSION_KV_PREFIX + "nonexistent")), http.StatusInternalServerError},
+		{"not stored", base64.URLEncoding.EncodeToString([]byte(types.OAUTH_SESSION_KV_PREFIX + "nonexistent")), http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manager, _ := newOAuthSessionTestManager(t)
@@ -681,20 +626,24 @@ func TestOAuthRedirectState(t *testing.T) {
 	sessionID := types.OAUTH_SESSION_KV_PREFIX + "test-session-id"
 	state := base64.URLEncoding.EncodeToString([]byte(sessionID))
 	for _, tc := range []struct {
-		name, state           string
-		auth                  bool
-		provider, cookieNonce any
-		status                int
-		message               string
+		name, state string
+		auth        bool
+		provider    any
+		loginID     any
+		cookieNonce string
+		status      int
+		message     string
 	}{
-		{"missing state", "", false, nil, nil, http.StatusBadRequest, ""},
-		{"invalid base64", "invalid!!!", false, nil, "test-nonce", http.StatusBadRequest, ""},
-		{"invalid cookie nonce", state, true, "github", []string{nonce}, http.StatusBadRequest, "nonce not found"},
-		{"invalid state provider", state, true, []any{"github"}, nonce, http.StatusBadRequest, "error matching session state"},
-		{"success", state, true, "github", nonce, http.StatusFound, ""},
-		{"unauthenticated", state, false, "github", nonce, http.StatusInternalServerError, "expected auth to be true"},
-		{"nonce mismatch", state, true, "github", "wrong-nonce-value", http.StatusInternalServerError, "nonce mismatch"},
-		{"provider mismatch", state, true, "google", nonce, http.StatusInternalServerError, "error matching session state"},
+		{"missing state", "", false, nil, testLoginID, "", http.StatusBadRequest, ""},
+		{"invalid base64", "invalid!!!", false, nil, testLoginID, "test-nonce", http.StatusBadRequest, ""},
+		{"no login cookie", state, true, "github", testLoginID, "", http.StatusBadRequest, "started in another browser"},
+		{"invalid state provider", state, true, []any{"github"}, testLoginID, nonce, http.StatusBadRequest, "error matching session state"},
+		{"success", state, true, "github", testLoginID, nonce, http.StatusFound, ""},
+		{"unauthenticated", state, false, "github", testLoginID, nonce, http.StatusBadRequest, "expected auth to be true"},
+		{"nonce mismatch", state, true, "github", testLoginID, "wrong-nonce-value", http.StatusBadRequest, "started in another browser"},
+		{"provider mismatch", state, true, "google", testLoginID, nonce, http.StatusBadRequest, "error matching session state"},
+		{"row without login id", state, true, "github", nil, nonce, http.StatusBadRequest, "started in another browser"},
+		{"row with invalid login id", state, true, "github", "../../etc", nonce, http.StatusBadRequest, "started in another browser"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manager, db := newOAuthSessionTestManager(t)
@@ -703,21 +652,14 @@ func TestOAuthRedirectState(t *testing.T) {
 				testutil.AssertNoError(t, db.StoreKV(t.Context(), sessionID, map[string]any{
 					AUTH_KEY: tc.auth, PROVIDER_NAME_KEY: tc.provider, REDIRECT_URL: redirectURL, NONCE_KEY: nonce,
 					USER_KEY: "testuser", USER_ID_KEY: "subject-123", USER_EMAIL_KEY: "test@example.com",
-					GROUPS_KEY: []any{"group1", "group2"},
+					GROUPS_KEY: []any{"group1", "group2"}, LOGIN_ID_KEY: tc.loginID,
 				}, &expireAt))
 			}
 			r := oauthProviderRequest("/auth/github/redirect?state=" + tc.state)
-			if tc.cookieNonce != nil {
-				setupReq := httptest.NewRequest(http.MethodGet, "/auth/github/redirect", nil)
-				setupRec := httptest.NewRecorder()
-				session, err := manager.cookieStore.Get(setupReq, genCookieName("github"))
-				testutil.AssertNoError(t, err)
-				session.Values[NONCE_KEY], session.Values[REDIRECT_URL] = tc.cookieNonce, redirectURL
-				testutil.AssertNoError(t, session.Save(setupReq, setupRec))
-				for _, cookie := range setupRec.Result().Cookies() {
-					r.AddCookie(cookie)
-				}
+			if tc.cookieNonce != "" {
+				r.AddCookie(testLoginCookie(tc.cookieNonce))
 			}
+			rows := len(db.store)
 			w := httptest.NewRecorder()
 			manager.redirect(w, r)
 			testutil.AssertEqualsInt(t, "status code", tc.status, w.Code)
@@ -725,7 +667,15 @@ func TestOAuthRedirectState(t *testing.T) {
 				testutil.AssertStringContains(t, w.Body.String(), tc.message)
 			}
 			if tc.status != http.StatusFound {
+				// A refused redirect changes no cookie and no row
+				if len(w.Result().Cookies()) != 0 || len(db.store) != rows {
+					t.Fatalf("refused redirect changed state: cookies %v, rows %d (was %d)", w.Result().Cookies(), len(db.store), rows)
+				}
 				return
+			}
+			// The login cookie is cleared along with setting the session
+			if cleared := cookieWithPrefix(w.Result().Cookies(), types.LOGIN_COOKIE_PREFIX); cleared == nil || cleared.MaxAge != -1 {
+				t.Fatalf("login cookie not cleared: %v", w.Result().Cookies())
 			}
 			testutil.AssertEqualsString(t, "redirect location", redirectURL, w.Header().Get("Location"))
 			if _, err := db.FetchKV(t.Context(), sessionID); err == nil {
@@ -746,17 +696,25 @@ func TestOAuthRedirectState(t *testing.T) {
 	}
 }
 
-// oauthNonceCookies returns the app-domain pre-auth cookies beginLogin would
-// have set for the browser that started a login with the given nonce
-func oauthNonceCookies(t *testing.T, manager *OAuthManager, nonce, redirectURL string) []*http.Cookie {
+// oauthNonceCookies returns the app-domain login cookie beginLogin would
+// have set for the browser that started the testLoginID login with the
+// given nonce
+func oauthNonceCookies(nonce string) []*http.Cookie {
+	return []*http.Cookie{testLoginCookie(nonce)}
+}
+
+// oauthStaleSessionCookie returns a provider session cookie naming a
+// session row which is not an authenticated session (as left behind by an
+// earlier version's login start)
+func oauthStaleSessionCookie(t *testing.T, manager *OAuthManager) *http.Cookie {
 	t.Helper()
-	setupReq := httptest.NewRequest(http.MethodGet, "/auth/github/redirect", nil)
+	setupReq := httptest.NewRequest(http.MethodGet, "/", nil)
 	setupRec := httptest.NewRecorder()
 	session, err := manager.cookieStore.Get(setupReq, genCookieName("github"))
 	testutil.AssertNoError(t, err)
-	session.Values[NONCE_KEY], session.Values[REDIRECT_URL] = nonce, redirectURL
+	session.Values[AUTH_KEY] = false
 	testutil.AssertNoError(t, session.Save(setupReq, setupRec))
-	return setupRec.Result().Cookies()
+	return providerCookie(t, setupRec.Result().Cookies(), genCookieName("github"))
 }
 
 // TestOAuthCallbackRotatesState covers the session fixation reported in
@@ -771,28 +729,35 @@ func TestOAuthCallbackRotatesState(t *testing.T) {
 	preAuthID := types.OAUTH_SESSION_KV_PREFIX + "attacker-started-login"
 	preAuthState := base64.URLEncoding.EncodeToString([]byte(preAuthID))
 	manager, db := newOAuthSessionTestManager(t)
-	originalComplete := gothic.CompleteUserAuth
-	gothic.CompleteUserAuth = func(http.ResponseWriter, *http.Request) (goth.User, error) {
+	originalComplete := completeProviderAuth
+	completeProviderAuth = func(string, string, url.Values) (goth.User, error) {
 		return goth.User{UserID: "victim-subject", Email: "victim@example.com", NickName: "victim",
 			RawData: map[string]any{"groups": []any{"admins"}}}, nil
 	}
-	t.Cleanup(func() { gothic.CompleteUserAuth = originalComplete })
+	t.Cleanup(func() { completeProviderAuth = originalComplete })
 
 	// The attacker starts a login: pre-auth state in the keystore, nonce cookie
 	// in the attacker's jar, state token in the login URL they hand the victim
 	expireAt := time.Now().Add(preAuthStateMaxAge)
 	testutil.AssertNoError(t, db.StoreKV(t.Context(), preAuthID, map[string]any{
 		AUTH_KEY: false, PROVIDER_NAME_KEY: "github", REDIRECT_URL: redirectURL, NONCE_KEY: nonce,
+		LOGIN_ID_KEY: testLoginID, PROVIDER_SESSION_KEY: "provider-session-with-pkce-verifier",
 	}, &expireAt))
-	attackerCookies := oauthNonceCookies(t, manager, nonce, redirectURL)
-	// The browser of the legitimate flow (checked below) holds the same nonce
-	// in its own cookie session; a rejected redirect drops the caller's
-	// pre-auth session, so the two scenarios must not share a jar
-	browserCookies := oauthNonceCookies(t, manager, nonce, redirectURL)
+	attackerCookies := oauthNonceCookies(nonce)
+	// The browser of the legitimate flow (checked below) holds the same
+	// login cookie
+	browserCookies := oauthNonceCookies(nonce)
 
-	// 1. The victim completes the IdP step with the attacker's state
+	// 1. The victim completes the IdP step with the attacker's state (the
+	// victim's browser went through the provider login step, so it holds the
+	// binding cookie)
+	callback := func() *http.Request {
+		r := oauthProviderRequest("/auth/github/callback?state=" + preAuthState)
+		r.AddCookie(oauthBindingCookie(manager, "github", preAuthState))
+		return r
+	}
 	w := httptest.NewRecorder()
-	manager.authCallback(w, oauthProviderRequest("/auth/github/callback?state="+preAuthState))
+	manager.authCallback(w, callback())
 	testutil.AssertEqualsInt(t, "callback status", http.StatusFound, w.Code)
 	location, err := url.Parse(w.Header().Get("Location"))
 	testutil.AssertNoError(t, err)
@@ -816,6 +781,13 @@ func TestOAuthCallbackRotatesState(t *testing.T) {
 	testutil.AssertEqualsBool(t, "authenticated", true, completeState[AUTH_KEY] == true)
 	testutil.AssertEqualsString(t, "user", "victim@example.com", completeState[USER_KEY].(string))
 	testutil.AssertEqualsString(t, "nonce carried over", nonce, completeState[NONCE_KEY].(string))
+	testutil.AssertEqualsString(t, "login id carried over", testLoginID, completeState[LOGIN_ID_KEY].(string))
+	if _, ok := completeState[PROVIDER_SESSION_KEY]; ok {
+		t.Fatal("the provider session must not be carried to the completion row")
+	}
+	if cleared := cookieWithPrefix(w.Result().Cookies(), types.LOGIN_BINDING_COOKIE_PREFIX); cleared == nil || cleared.MaxAge != -1 {
+		t.Fatalf("binding cookie not cleared by the callback: %v", w.Result().Cookies())
+	}
 	if deleteAt := db.deleteAt[newID]; deleteAt == nil || deleteAt.After(time.Now().Add(completeTokenMaxAge+time.Second)) {
 		t.Fatalf("completion token expiry %v not bounded by %v", deleteAt, completeTokenMaxAge)
 	}
@@ -838,7 +810,7 @@ func TestOAuthCallbackRotatesState(t *testing.T) {
 	// 3. Replaying the callback with the consumed state fails and does not
 	// mint a second completion token
 	w = httptest.NewRecorder()
-	manager.authCallback(w, oauthProviderRequest("/auth/github/callback?state="+preAuthState))
+	manager.authCallback(w, callback())
 	if w.Code == http.StatusFound {
 		t.Fatal("replayed callback accepted")
 	}
@@ -990,7 +962,9 @@ func TestOAuthBackgroundRequestKeepsPendingLogin(t *testing.T) {
 	testutil.AssertEqualsInt(t, "login redirect", http.StatusFound, w.Code)
 	testutil.AssertStringContains(t, w.Header().Get("Location"), "/auth/github/login?state=")
 	preAuthCookies := w.Result().Cookies()
-	providerCookie(t, preAuthCookies, genCookieName("github"))
+	if cookieWithPrefix(preAuthCookies, types.LOGIN_COOKIE_PREFIX) == nil {
+		t.Fatalf("no login cookie in %v", preAuthCookies)
+	}
 	stateId, state := loginStateOf(t, db, w.Header().Get("Location"))
 	nonce, _ := state[NONCE_KEY].(string)
 	redirectURL, _ := state[REDIRECT_URL].(string)
@@ -1041,7 +1015,7 @@ func TestOAuthBackgroundRequestKeepsPendingLogin(t *testing.T) {
 	testutil.AssertNoError(t, db.DeleteKV(t.Context(), stateId))
 	testutil.AssertNoError(t, db.StoreKV(t.Context(), completeId, map[string]any{
 		AUTH_KEY: true, PROVIDER_NAME_KEY: "github", REDIRECT_URL: redirectURL, NONCE_KEY: nonce,
-		USER_KEY: "jane", USER_ID_KEY: "subject-1", GROUPS_KEY: []any{"dev"},
+		USER_KEY: "jane", USER_ID_KEY: "subject-1", GROUPS_KEY: []any{"dev"}, LOGIN_ID_KEY: state[LOGIN_ID_KEY],
 	}, &expireAt))
 	redirectReq := oauthProviderRequest("/auth/github/redirect?state=" + base64.URLEncoding.EncodeToString([]byte(completeId)))
 	for _, cookie := range preAuthCookies {
@@ -1067,10 +1041,10 @@ func TestOAuthBackgroundRequestKeepsPendingLogin(t *testing.T) {
 }
 
 // A session cookie that cannot be used (undecodable, or naming a row that
-// expired) is treated as no session: a navigation starts the login at once
-// under a new session id, without the cookie-clearing self redirect of
-// earlier versions, and a background request gets the 401 without any
-// cookie change
+// expired) is treated as no session: a navigation starts the login at once,
+// without the cookie-clearing self redirect of earlier versions, and a
+// background request gets the 401 without any cookie change. The login
+// start leaves the unusable cookie alone; the completed login replaces it
 func TestOAuthUnusableCookieStartsLoginAfresh(t *testing.T) {
 	const appURL = "https://app.example.com/dashboard"
 	cookieName := genCookieName("github")
@@ -1082,8 +1056,7 @@ func TestOAuthUnusableCookieStartsLoginAfresh(t *testing.T) {
 			return &http.Cookie{Name: cookieName, Value: "not-a-valid-cookie-value"}
 		}},
 		{"signed cookie naming a missing row", func(t *testing.T, manager *OAuthManager, db *InmemoryKVStore) *http.Cookie {
-			cookies := oauthNonceCookies(t, manager, "old-nonce", appURL)
-			cookie := providerCookie(t, cookies, cookieName)
+			cookie := oauthStaleSessionCookie(t, manager)
 			id := sessionIDOf(t, manager, cookie)
 			testutil.AssertNoError(t, db.DeleteKV(t.Context(), types.HTTP_SESSION_KV_PREFIX+cookieName+":"+id))
 			return cookie
@@ -1101,7 +1074,7 @@ func TestOAuthUnusableCookieStartsLoginAfresh(t *testing.T) {
 			testutil.AssertEqualsString(t, "user", "", info.UserId)
 			assertDeniedLoginStart(t, w, db, rows)
 
-			// Navigation: straight into the login, with a fresh session
+			// Navigation: straight into the login
 			w = httptest.NewRecorder()
 			info, err = manager.CheckAuthInfo(w, navigationRequest(appURL, []*http.Cookie{stale}), "github")
 			testutil.AssertNoError(t, err)
@@ -1109,19 +1082,34 @@ func TestOAuthUnusableCookieStartsLoginAfresh(t *testing.T) {
 			testutil.AssertEqualsInt(t, "login redirect", http.StatusFound, w.Code)
 			testutil.AssertStringContains(t, w.Header().Get("Location"), "/auth/github/login?state=")
 			set := w.Result().Cookies()
-			if len(set) != 1 {
-				t.Fatalf("want one pre-auth cookie, got %v", set)
+			if len(set) != 1 || !strings.HasPrefix(set[0].Name, types.LOGIN_COOKIE_PREFIX) || set[0].MaxAge <= 0 {
+				t.Fatalf("want only the login cookie, got %v", set)
 			}
-			fresh := providerCookie(t, set, cookieName)
-			if fresh.MaxAge <= 0 {
-				t.Fatalf("pre-auth cookie must be set, not cleared: %v", fresh)
-			}
-			if id := sessionIDOf(t, manager, fresh); id == "" || (stale.Value != "not-a-valid-cookie-value" && id == sessionIDOf(t, manager, stale)) {
-				t.Fatalf("the login must start under a new session id, got %q", id)
-			}
-			_, state := loginStateOf(t, db, w.Header().Get("Location"))
+			stateId, state := loginStateOf(t, db, w.Header().Get("Location"))
 			if state[REDIRECT_URL] != appURL {
 				t.Fatalf("login state %v", state)
+			}
+
+			// The completed login replaces the unusable cookie with a
+			// session under a new id
+			completeId := types.OAUTH_SESSION_KV_PREFIX + "completion-token"
+			expireAt := time.Now().Add(time.Minute)
+			testutil.AssertNoError(t, db.DeleteKV(t.Context(), stateId))
+			testutil.AssertNoError(t, db.StoreKV(t.Context(), completeId, map[string]any{
+				AUTH_KEY: true, PROVIDER_NAME_KEY: "github", REDIRECT_URL: appURL, NONCE_KEY: state[NONCE_KEY],
+				USER_KEY: "jane", USER_ID_KEY: "subject-1", GROUPS_KEY: []any{"dev"}, LOGIN_ID_KEY: state[LOGIN_ID_KEY],
+			}, &expireAt))
+			redirectReq := oauthProviderRequest("/auth/github/redirect?state=" + base64.URLEncoding.EncodeToString([]byte(completeId)))
+			redirectReq.AddCookie(stale)
+			redirectReq.AddCookie(set[0])
+			w = httptest.NewRecorder()
+			manager.redirect(w, redirectReq)
+			if w.Code != http.StatusFound {
+				t.Fatalf("redirect: %d %s", w.Code, w.Body.String())
+			}
+			fresh := providerCookie(t, w.Result().Cookies(), cookieName)
+			if id := sessionIDOf(t, manager, fresh); id == "" || (stale.Value != "not-a-valid-cookie-value" && id == sessionIDOf(t, manager, stale)) {
+				t.Fatalf("the session must be issued under a new session id, got %q", id)
 			}
 
 			// HTMX: the login redirect goes out as HX-Redirect, not the

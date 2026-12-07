@@ -67,7 +67,7 @@ func newProviderCallbackOAuthManager(config *types.ServerConfig) *OAuthManager {
 }
 
 // An entry's callback_url moves that provider only: its redirect URI and the
-// login start (where the gothic handshake cookie is set) are on the entry's
+// login start (where the binding cookie is set) are on the entry's
 // origin, the other providers stay on security.callback_url
 func TestOAuthPerProviderCallbackUrl(t *testing.T) {
 	config := &types.ServerConfig{

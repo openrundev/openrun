@@ -11,7 +11,6 @@ import (
 
 	"github.com/gorilla/securecookie"
 	"github.com/gorilla/sessions"
-	"github.com/openrundev/openrun/internal/types"
 )
 
 const (
@@ -161,5 +160,5 @@ func (s *KVSessionStore) save(r *http.Request, session *sessions.Session) error 
 }
 
 func (s *KVSessionStore) kvKey(session *sessions.Session) string {
-	return types.HTTP_SESSION_KV_PREFIX + session.Name() + ":" + session.ID
+	return kvSessionKey(session.Name(), session.ID)
 }

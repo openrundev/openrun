@@ -19,7 +19,6 @@ import (
 	"github.com/beevik/etree"
 	"github.com/go-chi/chi/v5"
 	"github.com/markbates/goth"
-	"github.com/markbates/goth/gothic"
 	"github.com/openrundev/openrun/internal/system"
 	"github.com/openrundev/openrun/internal/testutil"
 	"github.com/openrundev/openrun/internal/types"
@@ -113,8 +112,8 @@ func TestOAuthRedirectFailureKeepsSession(t *testing.T) {
 	}
 }
 
-// The provider login start needs a pending login state from beginLogin:
-// without one no provider session row is allocated
+// The provider login start needs a pending login state from beginLogin,
+// with the provider session beginLogin stored in it
 func TestOAuthLoginRequiresPendingState(t *testing.T) {
 	manager, db := newOAuthTestManager(t)
 	mux := chi.NewRouter()
@@ -129,7 +128,14 @@ func TestOAuthLoginRequiresPendingState(t *testing.T) {
 		return w
 	}
 	pending := types.OAUTH_SESSION_KV_PREFIX + "pending1"
-	if err := db.StoreKV(context.Background(), pending, map[string]any{AUTH_KEY: false, PROVIDER_NAME_KEY: "github", NONCE_KEY: "n"}, nil); err != nil {
+	if err := db.StoreKV(context.Background(), pending, map[string]any{AUTH_KEY: false, PROVIDER_NAME_KEY: "github", NONCE_KEY: "n",
+		PROVIDER_SESSION_KEY: githubProviderSession(t, pending)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A pending row of a login started before the provider session was kept
+	// in the state row
+	legacy := types.OAUTH_SESSION_KV_PREFIX + "legacy1"
+	if err := db.StoreKV(context.Background(), legacy, map[string]any{AUTH_KEY: false, PROVIDER_NAME_KEY: "github", NONCE_KEY: "n"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	done := types.OAUTH_SESSION_KV_PREFIX + "done1"
@@ -143,9 +149,14 @@ func TestOAuthLoginRequiresPendingState(t *testing.T) {
 	rows := len(db.store)
 	for _, state := range []string{"", "%%%", base64.URLEncoding.EncodeToString([]byte("bogus")),
 		base64.URLEncoding.EncodeToString([]byte(types.OAUTH_SESSION_KV_PREFIX + "missing")),
-		base64.URLEncoding.EncodeToString([]byte(done)), base64.URLEncoding.EncodeToString([]byte(other))} {
-		if w := get(state); w.Code != http.StatusBadRequest {
+		base64.URLEncoding.EncodeToString([]byte(done)), base64.URLEncoding.EncodeToString([]byte(other)),
+		base64.URLEncoding.EncodeToString([]byte(legacy))} {
+		w := get(state)
+		if w.Code != http.StatusBadRequest {
 			t.Fatalf("state %q: expected 400, got %d %s", state, w.Code, w.Body.String())
+		}
+		if len(w.Result().Cookies()) != 0 {
+			t.Fatalf("state %q: refused login start set cookies %v", state, w.Result().Cookies())
 		}
 	}
 	if len(db.store) != rows {
@@ -157,57 +168,87 @@ func TestOAuthLoginRequiresPendingState(t *testing.T) {
 	}
 }
 
-// The gothic handshake session (the provider auth URL with the state,
-// kept between the login start and the callback) is created by the
-// unauthenticated login endpoint, repeatably for one pending state: its row
-// and cookie live for the pre-auth window, not session_max_age
-func TestGothicHandshakeSessionLifetime(t *testing.T) {
-	db := NewInmemoryKVStore()
-	config := &types.ServerConfig{
-		Security: types.SecurityConfig{CallbackUrl: "https://callback.example.com", SessionMaxAge: 86400},
-		Auth:     map[string]types.AuthConfig{"github": {Key: "k", Secret: "s"}},
-	}
-	manager := NewOAuthManager(testutil.TestLogger(), config, db)
-	if err := manager.Setup([]byte(strings.Repeat("k", 32)), []byte(strings.Repeat("b", 32))); err != nil {
+// githubProviderSession is the provider session beginLogin stores in the
+// state row of a github login with the given state row key
+func githubProviderSession(t *testing.T, stateID string) string {
+	t.Helper()
+	provider, err := goth.GetProvider("github")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if gothic.Store == manager.cookieStore {
-		t.Fatal("gothic must not share the authenticated session store and its lifetime")
+	session, err := provider.BeginAuth(base64.URLEncoding.EncodeToString([]byte(stateID)))
+	if err != nil {
+		t.Fatal(err)
 	}
+	return session.Marshal()
+}
+
+// The provider login step is reachable without authentication, repeatably
+// for one pending state: it only reads the state row. It writes no keystore
+// row, and a reload sends the same provider request and binding cookie, so
+// the login still completes (for OIDC, the nonce and PKCE verifier of the
+// row still match)
+func TestProviderLoginStepWritesNothing(t *testing.T) {
+	manager, db := newOAuthTestManager(t)
 	mux := chi.NewRouter()
 	manager.RegisterRoutes(http.NewCrossOriginProtection(), mux)
 	pending := types.OAUTH_SESSION_KV_PREFIX + "pending1"
-	if err := db.StoreKV(context.Background(), pending, map[string]any{AUTH_KEY: false, PROVIDER_NAME_KEY: "github", NONCE_KEY: "n"}, nil); err != nil {
+	state := base64.URLEncoding.EncodeToString([]byte(pending))
+	expireAt := time.Now().Add(preAuthStateMaxAge)
+	if err := db.StoreKV(context.Background(), pending, map[string]any{AUTH_KEY: false, PROVIDER_NAME_KEY: "github", NONCE_KEY: "n",
+		PROVIDER_SESSION_KEY: githubProviderSession(t, pending)}, &expireAt); err != nil {
 		t.Fatal(err)
 	}
-	before := time.Now()
-	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://callback.example.com/_openrun/auth/github/login?state="+
-		url.QueryEscape(base64.URLEncoding.EncodeToString([]byte(pending))), nil))
-	if w.Code != http.StatusTemporaryRedirect {
-		t.Fatalf("login start: %d %s", w.Code, w.Body.String())
-	}
-	rows := 0
-	for key, deleteAt := range db.deleteAt {
-		if !strings.HasPrefix(key, types.HTTP_SESSION_KV_PREFIX+types.GOTHIC_SESSION_COOKIE+":") {
-			continue
+	rows := len(db.store)
+	var first *httptest.ResponseRecorder
+	for range 3 {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://callback.example.com/_openrun/auth/github/login?state="+url.QueryEscape(state), nil))
+		if w.Code != http.StatusTemporaryRedirect {
+			t.Fatalf("login start: %d %s", w.Code, w.Body.String())
 		}
-		rows++
-		if deleteAt == nil || deleteAt.After(before.Add(preAuthStateMaxAge+time.Minute)) {
-			t.Fatalf("gothic session row %s expires at %v, expected within %v", key, deleteAt, preAuthStateMaxAge)
+		location, err := url.Parse(w.Header().Get("Location"))
+		if err != nil || location.Host != "github.com" || location.Query().Get("state") != state {
+			t.Fatalf("provider redirect %q", w.Header().Get("Location"))
+		}
+		cookies := w.Result().Cookies()
+		if len(cookies) != 1 {
+			t.Fatalf("expected only the binding cookie, got %v", cookies)
+		}
+		binding := cookies[0]
+		if binding.Name != bindingCookieName(state) || binding.Value != bindingCookieValue(manager.bindingKey, "github", state) ||
+			binding.Path != "/_openrun/auth/github/callback" || binding.MaxAge != preAuthSessionMaxAge || !binding.HttpOnly ||
+			binding.SameSite != http.SameSiteLaxMode {
+			t.Fatalf("binding cookie: %+v", binding)
+		}
+		if first == nil {
+			first = w
+		} else if w.Header().Get("Location") != first.Header().Get("Location") || binding.Value != first.Result().Cookies()[0].Value {
+			t.Fatal("a reloaded login step must repeat the same provider request and cookie")
 		}
 	}
-	if rows != 1 {
-		t.Fatalf("expected one gothic session row, found %d", rows)
+	if len(db.store) != rows {
+		t.Fatalf("the login step allocated %d keystore rows", len(db.store)-rows)
 	}
-	var gothicCookie *http.Cookie
-	for _, cookie := range w.Result().Cookies() {
-		if cookie.Name == types.GOTHIC_SESSION_COOKIE {
-			gothicCookie = cookie
+}
+
+// The binding cookie is per state and per provider, and only the server can
+// compute its value
+func TestBindingCookieValue(t *testing.T) {
+	key := bindingKeyFrom([]byte(strings.Repeat("k", 32)))
+	value := bindingCookieValue(key, "github", "state-a")
+	for name, other := range map[string]string{
+		"other state":    bindingCookieValue(key, "github", "state-b"),
+		"other provider": bindingCookieValue(key, "google", "state-a"),
+		"other key":      bindingCookieValue(bindingKeyFrom([]byte(strings.Repeat("x", 32))), "github", "state-a"),
+		"shifted fields": bindingCookieValue(key, "github:", "state-a"),
+	} {
+		if other == value {
+			t.Fatalf("%s: same binding value", name)
 		}
 	}
-	if gothicCookie == nil || gothicCookie.MaxAge != preAuthSessionMaxAge || !gothicCookie.HttpOnly {
-		t.Fatalf("gothic cookie: %+v", gothicCookie)
+	if bindingCookieName("state-a") == bindingCookieName("state-b") {
+		t.Fatal("binding cookie name must differ per state")
 	}
 }
 
@@ -220,15 +261,15 @@ func TestAuthCallbackRejectsForeignStateNamespace(t *testing.T) {
 		NONCE_KEY: "n", REDIRECT_URL: "https://app.example.com/"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	originalComplete := gothic.CompleteUserAuth
+	originalComplete := completeProviderAuth
 	completed := false
-	gothic.CompleteUserAuth = func(http.ResponseWriter, *http.Request) (goth.User, error) {
+	completeProviderAuth = func(string, string, url.Values) (goth.User, error) {
 		completed = true
 		return goth.User{UserID: "u1", Email: "u1@example.com"}, nil
 	}
-	t.Cleanup(func() { gothic.CompleteUserAuth = originalComplete })
+	t.Cleanup(func() { completeProviderAuth = originalComplete })
 	w := httptest.NewRecorder()
-	manager.authCallback(w, oauthProviderRequest("/auth/github/callback?state="+base64.URLEncoding.EncodeToString([]byte(foreign))))
+	manager.authCallback(w, oauthCallbackRequest(manager, base64.URLEncoding.EncodeToString([]byte(foreign))))
 	if w.Code != http.StatusBadRequest || completed {
 		t.Fatalf("state naming another namespace: %d %s (provider exchange run: %v)", w.Code, w.Body.String(), completed)
 	}

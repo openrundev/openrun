@@ -1378,13 +1378,12 @@ func isBrowserNavigation(r *http.Request) bool {
 // canStartLogin reports whether an app request that has no usable session
 // may start an OAuth/OIDC or SAML login handshake. Only a request the user
 // will see the result of (a top level navigation, or an HTMX request, which
-// turns the HX-Redirect into one) should start a login: a login start
-// overwrites the browser's pre-auth cookie, so a background request (a
-// service worker script update, a fetch or EventSource poller from a tab
-// whose session expired) which reached the app while a login was in flight
-// would break the login the user is completing, and such requests could
-// never finish the redirect flow anyway. They also each cost a keystore row
-// and a login start of the client's rate budget.
+// turns the HX-Redirect into one) should start a login: a background request
+// (a service worker script update, a fetch or EventSource poller from a tab
+// whose session expired) could never finish the redirect flow, and each
+// would cost a keystore row, a login cookie and a login start of the
+// client's rate budget. (Logins in flight do not disturb each other: their
+// state is per login, see login_cookie.go.)
 //
 // Decision, in order:
 //  1. A speculative load (prefetch, prerender) never starts a login, even
@@ -1493,7 +1492,8 @@ func (s *Server) reservedAuthDomainClash(domain string) (string, bool) {
 }
 
 func isOpenRunCookieName(name string) bool {
-	if name == types.GOTHIC_SESSION_COOKIE {
+	if name == types.GOTHIC_SESSION_COOKIE ||
+		strings.HasPrefix(name, types.LOGIN_COOKIE_PREFIX) || strings.HasPrefix(name, types.LOGIN_BINDING_COOKIE_PREFIX) {
 		return true
 	}
 	if !strings.Contains(name, types.OPENRUN_COOKIE_MARKER) {
@@ -1511,7 +1511,8 @@ func stripOpenRunCookieHeader(cookieHeader string) (string, bool) {
 	if cookieHeader == "" {
 		return "", false
 	}
-	if !strings.Contains(cookieHeader, types.OPENRUN_COOKIE_MARKER) && !strings.Contains(cookieHeader, types.GOTHIC_SESSION_COOKIE) {
+	if !strings.Contains(cookieHeader, types.OPENRUN_COOKIE_MARKER) && !strings.Contains(cookieHeader, types.GOTHIC_SESSION_COOKIE) &&
+		!strings.Contains(cookieHeader, types.LOGIN_COOKIE_PREFIX) && !strings.Contains(cookieHeader, types.LOGIN_BINDING_COOKIE_PREFIX) {
 		return cookieHeader, false
 	}
 

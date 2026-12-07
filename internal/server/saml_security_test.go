@@ -100,26 +100,14 @@ func TestSAMLManager_SignedAssertionReplayAndLogoutValidation(t *testing.T) {
 	var authenticatedCookies []*http.Cookie
 	for _, requestID := range []string{"_original_request", "_different_request"} {
 		stateID := types.SAML_SESSION_KV_PREFIX + requestID
-		state := map[string]any{AUTH_KEY: false, PROVIDER_NAME_KEY: provider, REQUEST_ID_KEY: requestID, REDIRECT_URL: "https://sp.example/app", NONCE_KEY: "browser-owned-nonce"}
+		state := map[string]any{AUTH_KEY: false, PROVIDER_NAME_KEY: provider, REQUEST_ID_KEY: requestID, REDIRECT_URL: "https://sp.example/app", NONCE_KEY: "browser-owned-nonce", LOGIN_ID_KEY: testLoginID}
 		if err := db.StoreKV(context.Background(), stateID, state, nil); err != nil {
 			t.Fatal(err)
 		}
-		// nonceCookies mints the app-domain pre-login cookie session login
-		// would have set for a browser starting this flow
+		// nonceCookies is the app-domain login cookie login would have set
+		// for a browser starting this flow
 		nonceCookies := func() []*http.Cookie {
-			initial := httptest.NewRequest("GET", "https://sp.example/app", nil)
-			cookieWriter := httptest.NewRecorder()
-			session, err := store.Get(initial, genSAMLCookieName(provider))
-			if err != nil {
-				t.Fatal(err)
-			}
-			session.Values[NONCE_KEY] = "browser-owned-nonce"
-			session.Values[REDIRECT_URL] = "https://sp.example/app"
-			session.Values[PROVIDER_NAME_KEY] = provider
-			if err := session.Save(initial, cookieWriter); err != nil {
-				t.Fatal(err)
-			}
-			return cookieWriter.Result().Cookies()
+			return []*http.Cookie{testLoginCookie("browser-owned-nonce")}
 		}
 		browserCookies := nonceCookies()
 		raw := wrap(requestID)
@@ -167,9 +155,7 @@ func TestSAMLManager_SignedAssertionReplayAndLogoutValidation(t *testing.T) {
 		if _, err := db.FetchKV(context.Background(), stateID); err == nil {
 			t.Fatal("pre-login state survived the ACS")
 		}
-		// the attacker holds a nonce cookie of their own (they started the
-		// flow); a rejected redirect drops that pre-login session, so it must
-		// not be the one the legitimate completion below relies on
+		// the attacker holds the login cookie (they started the flow)
 		attacker := httptest.NewRequest("GET", "https://sp.example/_openrun/sso/"+provider+"/redirect?relay="+originalRelay, nil)
 		for _, cookie := range nonceCookies() {
 			attacker.AddCookie(cookie)
