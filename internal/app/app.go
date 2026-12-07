@@ -148,6 +148,19 @@ type App struct {
 	// has no MCP region
 	newMCP       *types.MCPConfig
 	publishedMCP atomic.Pointer[types.MCPConfig]
+	// storedNoActions is set when the stored metadata of the app version
+	// records that the app defines no actions. Fixed when the App is created:
+	// a load writes Metadata.DefinitionActions, which a request must not read
+	// while another request initializes the app
+	storedNoActions bool
+	// storedImplicitMCP is Metadata.DefinitionImplicitMCP as stored when the
+	// App was created (nil when not stored): a load writes the metadata field
+	storedImplicitMCP *bool
+	// publishedAudit is the audit config for readers outside of a load (the
+	// audit middleware): until the first load the config worked out from the
+	// stored metadata (storedAuditConfig), then that of the last published
+	// load. AppConfig itself is written by a load
+	publishedAudit atomic.Pointer[types.Audit]
 	// aggregateTools is the tool set built for the aggregate MCP endpoint of
 	// the server, for the actions of one published load
 	aggregateMu    sync.Mutex
@@ -221,6 +234,13 @@ func NewApp(sourceFS *appfs.SourceFs, workFS *appfs.WorkFs, logger *types.Logger
 	newApp.AppConfig = appConfig
 	if err := newApp.updateAppConfig(); err != nil {
 		return nil, err
+	}
+	audit := newApp.storedAuditConfig()
+	newApp.publishedAudit.Store(&audit)
+	newApp.storedNoActions = appEntry.Metadata.DefinitionActions != nil && len(appEntry.Metadata.DefinitionActions) == 0
+	if stored := appEntry.Metadata.DefinitionImplicitMCP; stored != nil {
+		implicitMCP := *stored
+		newApp.storedImplicitMCP = &implicitMCP
 	}
 	newApp.telemetryAttrs = telemetry.AppAttributes(appEntry)
 	newApp.telemetryIdentityAttrs = telemetry.AppIdentityAttributes(appEntry)
@@ -305,6 +325,71 @@ func (a *App) LastActivity() int64 {
 func (a *App) Actions() []*action.Action {
 	actions, _ := a.LoadedActions()
 	return actions
+}
+
+// IsLoaded reports whether the app definition has been loaded (a first
+// Initialize or Reload has completed). Does not take initMutex
+func (a *App) IsLoaded() bool {
+	return a.publishedActions.Load() != nil
+}
+
+// StoredNoActions reports whether the stored metadata of the app version
+// records that the app defines no actions, as of when this App was created.
+// False also when the metadata does not say (an older version)
+func (a *App) StoredNoActions() bool {
+	return a.storedNoActions
+}
+
+// StoredImplicitMCP reports whether the app version gets the implicit
+// actions MCP endpoint at /mcp when the app has no MCP document, from the
+// stored metadata as of when this App was created. known is false when the
+// metadata does not say (an older version)
+func (a *App) StoredImplicitMCP() (mounted, known bool) {
+	if a.storedNoActions {
+		return false, true // no actions: no endpoint
+	}
+	if a.storedImplicitMCP == nil {
+		return false, false
+	}
+	return *a.storedImplicitMCP, true
+}
+
+// storedAuditConfig returns the audit config of an app which has not been
+// loaded, with the same precedence as a load: server config, then the app
+// definition's settings as stored with the version (DefinitionAudit), then
+// the app metadata config. When the definition's settings are not known the
+// url is redacted: the definition may ask for that
+func (a *App) storedAuditConfig() types.Audit {
+	audit := a.baseAppConfig.Audit
+	def := a.Metadata.DefinitionAudit
+	if def == nil {
+		audit.RedactUrl = true
+	} else {
+		if def.RedactUrl != nil {
+			audit.RedactUrl = *def.RedactUrl
+		}
+		if def.SkipHttpEvents != nil {
+			audit.SkipHttpEvents = *def.SkipHttpEvents
+		}
+	}
+	// a.AppConfig is the server config with the app metadata config applied
+	if _, ok := a.Metadata.AppConfig["audit.redact_url"]; ok {
+		audit.RedactUrl = a.AppConfig.Audit.RedactUrl
+	}
+	if _, ok := a.Metadata.AppConfig["audit.skip_http_events"]; ok {
+		audit.SkipHttpEvents = a.AppConfig.Audit.SkipHttpEvents
+	}
+	return audit
+}
+
+// AuditConfig returns the audit config of the app as of the last published
+// load, the config worked out from the stored metadata before the first one
+// (storedAuditConfig). Safe to call while the app is being loaded
+func (a *App) AuditConfig() types.Audit {
+	if audit := a.publishedAudit.Load(); audit != nil {
+		return *audit
+	}
+	return a.AppConfig.Audit // an App not built by NewApp (tests)
 }
 
 // LoadedActions is Actions for an app which may not have been loaded yet:
@@ -876,6 +961,8 @@ func (a *App) Reload(ctx context.Context, force, immediate bool, dryRun types.Dr
 	publishedActions := slices.Clone(a.actions)
 	a.publishedActions.Store(&publishedActions)
 	a.publishedMCP.Store(a.newMCP)
+	audit := a.AppConfig.Audit
+	a.publishedAudit.Store(&audit)
 	a.updateActiveContainerNameLocked()
 
 	// Retire plugin providers (external processes and in-process hosts) only
@@ -1950,6 +2037,7 @@ func (a *App) updateAppConfig() error {
 func (a *App) applyAppConfigSettings(settingsMap map[string]any) error {
 	acSettings, ok := settingsMap["app_config"]
 	if !ok {
+		a.Metadata.DefinitionAudit = &types.DefinitionAudit{} // known: the definition sets none
 		if len(a.Metadata.AppConfig) == 0 {
 			return nil // AppConfig already matches baseline plus metadata from NewApp
 		}
@@ -1962,9 +2050,22 @@ func (a *App) applyAppConfigSettings(settingsMap map[string]any) error {
 	if err := toml.NewEncoder(&tomlBuf).Encode(acSettings); err != nil {
 		return fmt.Errorf("error encoding app_config settings: %w", err)
 	}
-	if _, err := toml.Decode(tomlBuf.String(), &a.AppConfig); err != nil {
+	tomlMeta, err := toml.Decode(tomlBuf.String(), &a.AppConfig)
+	if err != nil {
 		return fmt.Errorf("error applying app_config settings: %w", err)
 	}
+	// Persisted with the version metadata by the deploy transactions (as the
+	// definition actions are): see types.AppMetadata.DefinitionAudit
+	definitionAudit := &types.DefinitionAudit{}
+	if tomlMeta.IsDefined("audit", "redact_url") {
+		value := a.AppConfig.Audit.RedactUrl
+		definitionAudit.RedactUrl = &value
+	}
+	if tomlMeta.IsDefined("audit", "skip_http_events") {
+		value := a.AppConfig.Audit.SkipHttpEvents
+		definitionAudit.SkipHttpEvents = &value
+	}
+	a.Metadata.DefinitionAudit = definitionAudit
 	// App metadata config entries override the app.star settings
 	if err := a.updateAppConfig(); err != nil {
 		return err

@@ -65,6 +65,11 @@ type appPrep struct {
 	definitionJobs []string
 	// definitionActions are the actions it declared, persisted with the jobs
 	definitionActions []types.ActionDef
+	// definitionAudit is the audit settings it set, persisted with the jobs
+	definitionAudit *types.DefinitionAudit
+	// definitionImplicitMCP is whether it gets the implicit actions MCP
+	// endpoint, persisted with the jobs
+	definitionImplicitMCP *bool
 }
 
 // newCreatePrep returns the create pre-pass result for an app id, before any
@@ -610,6 +615,8 @@ func (s *Server) prepareCreate(ctx context.Context, appPath string, opts DeployO
 	prep.loaded = true
 	prep.definitionJobs = application.Metadata.DefinitionJobs
 	prep.definitionActions = application.Metadata.DefinitionActions
+	prep.definitionAudit = application.Metadata.DefinitionAudit
+	prep.definitionImplicitMCP = application.Metadata.DefinitionImplicitMCP
 	if opts.DryRun {
 		// Gates and container starts have side effects, never on a dry run
 		return prep, nil

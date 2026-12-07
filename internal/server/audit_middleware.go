@@ -568,11 +568,15 @@ func (server *Server) handleStatus(defaultUser string) func(http.Handler) http.H
 				// (app deleted or failed to load), still log the event with defaults
 				if appInfo, ok := server.apps.GetAppInfo(types.AppId(contextShared.AppId)); ok {
 					if app, err := server.apps.GetApp(appInfo.AppPathDomain); err == nil {
-						if app.AppConfig.Audit.SkipHttpEvents && contextShared.MCPEndpoint == "" {
+						// The app may be initializing for another request (a
+						// refused request is audited without the app being
+						// initialized): AuditConfig does not race with the load
+						auditConfig := app.AuditConfig()
+						if auditConfig.SkipHttpEvents && contextShared.MCPEndpoint == "" {
 							// http event auditing is disabled for this app
 							return
 						}
-						redactUrl = app.AppConfig.Audit.RedactUrl
+						redactUrl = auditConfig.RedactUrl
 					}
 				}
 			}

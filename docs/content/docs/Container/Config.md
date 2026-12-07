@@ -77,6 +77,7 @@ In the running state, a status check is done on the app every `container.status_
 If an app does not receive any REST API request for 180 seconds and the total data transfer from/to the app is below 1500 bytes over 180 seconds, the app is assumed to be idle and the container is stopped.
 
 - **Data transfer check:** for frameworks like Streamlit where WebSockets is used for communication between the UI and app, there will not be any REST API calls. The data transfer is used to determine whether the app is idle.
+- **Restart:** the next request to the app starts the container again. Only a request which passes authentication and authorization does this. A request which is rejected (for example with a 401 or 403 status) leaves the container stopped, so scanner traffic does not keep an app with auth enabled running. For dev apps, any request starts the container.
 - **Disable:** set `container.idle_shutdown_secs = 0`.
 - **Dev apps:** idle shutdown does not apply for dev apps by default, only for prod mode apps. Set `container.idle_shutdown_dev_apps = true` to enable it for them.
 - **Kubernetes:** replica minimums do not override idle shutdown; see [resources and autoscaling]({{< ref "docs/container/kubernetes/#resources-and-autoscaling" >}}).

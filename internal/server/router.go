@@ -369,14 +369,12 @@ func (h *Handler) callApp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		r = newReq
-		serveApp, err = h.server.GetApp(r.Context(), matchedApp.AppPathDomain, true)
+		// The app is loaded here and initialized (its container started)
+		// only after the request passes authentication and authorization
+		serveApp, err = h.server.GetApp(r.Context(), matchedApp.AppPathDomain, false)
 		if err != nil {
-			if errors.Is(err, ErrDeployInProgress) {
-				http.Error(w, err.Error(), http.StatusServiceUnavailable)
-				return
-			}
 			if errors.Is(err, context.Canceled) {
-				return // client gone while held by a deploy
+				return // client gone
 			}
 			h.Error().Err(err).Str("path", r.URL.Path).Msg("Error getting app")
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -395,7 +393,13 @@ func (h *Handler) callApp(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	h.server.authenticateAndServeApp(w, r, serveApp)
+	var initApp appInitFunc
+	if !serveListApps {
+		initApp = func(ctx context.Context) (*app.App, error) {
+			return h.server.GetApp(ctx, matchedApp.AppPathDomain, true)
+		}
+	}
+	h.server.authenticateAndServeApp(w, r, serveApp, initApp)
 }
 
 func validatePathForCreate(inp string) error {

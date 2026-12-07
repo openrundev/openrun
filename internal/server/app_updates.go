@@ -565,9 +565,10 @@ func (s *Server) ReplaceAppParams(ctx context.Context, appPathGlob string, opts 
 // replaceParamsHandler returns the staged update handler replacing all the
 // param values with params
 func (s *Server) replaceParamsHandler(params map[string]string) stagedUpdateHandler {
-	return func(ctx context.Context, tx types.Transaction, appEntry *types.AppEntry, _ DeployOptions) (any, types.AppPathDomain, error) {
+	return func(ctx context.Context, tx types.Transaction, appEntry *types.AppEntry, opts DeployOptions) (any, types.AppPathDomain, error) {
 		before := s.ungrantedSecretsOf(ctx, tx, appEntry)
 		appEntry.Metadata.ParamValues = maps.Clone(params)
+		s.refreshDefinitionState(ctx, tx, appEntry, opts.DryRun) // the app definition can read the params
 		addDeployWarnings(ctx, s.secretAccessWarnings(ctx, tx, appEntry, slices.Collect(maps.Values(params)), before))
 		appPathDomain := appEntry.AppPathDomain()
 		return appPathDomain, appPathDomain, nil
@@ -815,12 +816,42 @@ func (s *Server) accountLinkHandler(plugin, account string) stagedUpdateHandler 
 	}
 }
 
+// refreshDefinitionState works out again the state stored from the app
+// definition (the actions, the audit settings, whether the implicit MCP
+// endpoint is mounted: see AppMetadata.ClearDefinitionState) after an input
+// of the definition (the params, the spec, the bindings) changed in
+// appEntry, the stage or dev entry of a metadata update. The definition is
+// loaded with the new values, no container is started. A request which is
+// refused while the app is stopped is authenticated and audited from this
+// state, the app is not loaded for it. When the definition does not load
+// (the error surfaces on the next request or reload, as before), and for a
+// dev app (it is loaded before a request is authenticated), the state is
+// left unknown
+func (s *Server) refreshDefinitionState(ctx context.Context, tx types.Transaction, appEntry *types.AppEntry, dryRun bool) {
+	if dryRun {
+		return // nothing is saved
+	}
+	appEntry.Metadata.ClearDefinitionState()
+	if appEntry.IsDev {
+		return
+	}
+	_, err := withTemporaryApp(s, ctx, appEntry, tx, func(app *apppkg.App) (any, error) {
+		// The load writes the state on the metadata of appEntry
+		_, err := app.Reload(ctx, true, true, types.DryRunFalse, apppkg.ReloadOptions{SkipContainer: true})
+		return nil, err
+	})
+	if err != nil {
+		appEntry.Metadata.ClearDefinitionState() // a failed load can have set part of it
+		s.Warn().Err(err).Msgf("app %s did not load after the update; its stored definition state applies on the next reload", appEntry)
+	}
+}
+
 // updateParamHandler returns the staged update handler setting one param
 // value ("-" deletes the param)
 func (s *Server) updateParamHandler(paramName, paramValue string) stagedUpdateHandler {
 	// Normalized once here: the handler runs for every matched app
 	paramValue = types.StripQuotes(strings.TrimSpace(paramValue))
-	return func(ctx context.Context, tx types.Transaction, appEntry *types.AppEntry, _ DeployOptions) (any, types.AppPathDomain, error) {
+	return func(ctx context.Context, tx types.Transaction, appEntry *types.AppEntry, opts DeployOptions) (any, types.AppPathDomain, error) {
 		if appEntry.Metadata.ParamValues == nil {
 			appEntry.Metadata.ParamValues = make(map[string]string)
 		}
@@ -833,6 +864,8 @@ func (s *Server) updateParamHandler(paramName, paramValue string) stagedUpdateHa
 			// Update existing value
 			appEntry.Metadata.ParamValues[paramName] = paramValue
 		}
+		// The app definition can read the params
+		s.refreshDefinitionState(ctx, tx, appEntry, opts.DryRun)
 		// A value referencing secrets the app cannot resolve, or a param which
 		// declares secret access (the secrets param of spec based apps), is
 		// accepted (the app may be approved next), with a warning saying so
@@ -847,6 +880,7 @@ func (s *Server) updateParamHandler(paramName, paramValue string) stagedUpdateHa
 // metadata update request
 func (s *Server) updateMetadataHandler(updateMetadata types.UpdateAppMetadataRequest) stagedUpdateHandler {
 	return func(ctx context.Context, tx types.Transaction, appEntry *types.AppEntry, opts DeployOptions) (any, types.AppPathDomain, error) {
+		definitionInputChanged := false
 		if updateMetadata.Spec != types.StringValueUndefined {
 			// The type is being updated
 			var appFiles types.SpecFiles
@@ -862,6 +896,7 @@ func (s *Server) updateMetadataHandler(updateMetadata types.UpdateAppMetadataReq
 			}
 
 			appEntry.Metadata.SpecFiles = &appFiles
+			definitionInputChanged = true // the spec files are part of the definition
 		}
 
 		if updateMetadata.ConfigType != "" && updateMetadata.ConfigType != types.AppMetadataConfigType(types.StringValueUndefined) {
@@ -872,6 +907,9 @@ func (s *Server) updateMetadataHandler(updateMetadata types.UpdateAppMetadataReq
 			err := s.updateAppMetadataConfig(ctx, tx, appEntry, updateMetadata.ConfigType, updateMetadata.ConfigEntries, opts.DryRun, accounts)
 			if err != nil {
 				return nil, appEntry.AppPathDomain(), err
+			}
+			if updateMetadata.ConfigType == types.AppMetadataBindings {
+				definitionInputChanged = true
 			}
 			if updateMetadata.ConfigType == types.AppMetadataContainerArgs {
 				// Build arg values referencing secrets the app cannot resolve
@@ -884,6 +922,9 @@ func (s *Server) updateMetadataHandler(updateMetadata types.UpdateAppMetadataReq
 		// static_from_disk requires a local disk source to serve from
 		if err := s.validateStaticFromDisk(appEntry); err != nil {
 			return nil, appEntry.AppPathDomain(), err
+		}
+		if definitionInputChanged {
+			s.refreshDefinitionState(ctx, tx, appEntry, opts.DryRun)
 		}
 
 		appPathDomain := appEntry.AppPathDomain()

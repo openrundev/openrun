@@ -118,7 +118,7 @@ def handler(req):
 	for b.Loop() {
 		req := httptest.NewRequest("GET", "http://example.com/test", nil)
 		w := httptest.NewRecorder()
-		server.authenticateAndServeApp(w, req, a)
+		server.authenticateAndServeApp(w, req, a, nil)
 		if w.Code != 200 {
 			b.Fatalf("unexpected status %d: %s", w.Code, w.Body.String())
 		}

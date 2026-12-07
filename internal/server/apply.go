@@ -1013,6 +1013,11 @@ func (s *Server) applyAppUpdate(ctx context.Context, tx types.Transaction, appPa
 		}
 	}
 
+	// Inputs of the app definition changed: the state stored from its last
+	// load may not hold. A reload stores it again, it is refreshed here when
+	// the change is saved without one
+	definitionInputChanged := specChanged || paramsChanged || bindingsChanged
+
 	reloadApp := opts.Reload == types.AppReloadOptionMatched || updated && opts.Reload == types.AppReloadOptionUpdated
 	if gitCommitChanged && !reloadApp {
 		// Without a reload, the declared commit is recorded as is. With one,
@@ -1046,11 +1051,17 @@ func (s *Server) applyAppUpdate(ctx context.Context, tx types.Transaction, appPa
 			// difference and skips it again (#109). The app was updated, not
 			// skipped
 			ret.Skipped = []types.AppPathDomain{}
+			if definitionInputChanged {
+				s.refreshDefinitionState(ctx, tx, liveApp, opts.DryRun)
+			}
 			if promoteApp, err = s.saveAppUpdate(ctx, tx, liveApp, prodApp, opts.Promote); err != nil {
 				return nil, err
 			}
 		}
 	} else if updated {
+		if definitionInputChanged {
+			s.refreshDefinitionState(ctx, tx, liveApp, opts.DryRun)
+		}
 		if promoteApp, err = s.saveAppUpdate(ctx, tx, liveApp, prodApp, opts.Promote); err != nil {
 			return nil, err
 		}

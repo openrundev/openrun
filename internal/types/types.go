@@ -692,6 +692,26 @@ type FS struct {
 	RetainVersions int      `toml:"retain_versions"` // number of older versions to keep for each app
 }
 
+// ClearDefinitionState marks as unknown the stored state which is worked out
+// from the app definition and read without loading the app
+// (DefinitionActions, DefinitionAudit, DefinitionImplicitMCP). For when an
+// input of the definition (the params, the spec, the bindings) changed and
+// the definition could not be loaded with the new values: the state stored
+// for the previous values may not hold. The next load which is persisted (a
+// reload) stores it again
+func (m *AppMetadata) ClearDefinitionState() {
+	m.DefinitionActions = nil
+	m.DefinitionAudit = nil
+	m.DefinitionImplicitMCP = nil
+}
+
+// DefinitionAudit is the audit settings set by an app definition. A nil
+// field is not set by the definition: the server config value applies
+type DefinitionAudit struct {
+	RedactUrl      *bool `json:"redact_url,omitempty"`
+	SkipHttpEvents *bool `json:"skip_http_events,omitempty"`
+}
+
 type Audit struct {
 	RedactUrl      bool `toml:"redact_url"`
 	SkipHttpEvents bool `toml:"skip_http_events"`
@@ -1604,15 +1624,32 @@ type AppMetadata struct {
 	// or whose definition never loaded): the lister falls back to loading the
 	// definition. An empty list is an app without actions, which is why this
 	// is omitzero and not omitempty. See ActionDef
-	DefinitionActions []ActionDef       `json:"definition_actions,omitzero"`
-	AppConfig         map[string]string `json:"appconfig"`
-	AuthnType         AppAuthnType      `json:"authn_type"`
-	GitAuthName       string            `json:"git_auth_name"`
-	Bindings          []string          `json:"bindings"`
-	MCP               *MCPConfig        `json:"mcp,omitempty"`                        // the app is an OAuth-protected MCP server, see MCPConfig
-	AppliedSyncId     string            `json:"applied_sync_id"`                      // id of the sync entry which last applied to this app, empty for imperative changes
-	CreatedBySyncId   string            `json:"created_by_sync_id,omitempty"`         // id of the sync entry which created this app, empty for imperative/apply creates; used by sync prune
-	BuilderPublished  bool              `json:"builder_published,omitempty,omitzero"` // app was published by the app builder; enables builder edit sessions
+	DefinitionActions []ActionDef `json:"definition_actions,omitzero"`
+	// DefinitionAudit is the audit settings the app definition sets in its
+	// app_config, persisted when the app loads. A request which is refused
+	// before the app is initialized is audited with them, so that an
+	// audit.redact_url set in app.star applies without loading the app. nil
+	// is unknown (a version stored before the field existed, or whose
+	// definition never loaded): the url is redacted then. omitzero and not
+	// omitempty: a definition which sets none is stored as {}, which
+	// omitempty drops
+	DefinitionAudit *DefinitionAudit `json:"definition_audit,omitzero"`
+	// DefinitionImplicitMCP records whether the app definition gets the
+	// implicit actions MCP endpoint at /mcp when the app has no MCP document:
+	// it defines actions and none of its routes is at that path. Persisted
+	// when the app loads, so that the authentication a request at that path
+	// needs is known without loading the app. nil is unknown (a version
+	// stored before the field existed, or whose definition never loaded): the
+	// app is initialized before the request is authenticated then
+	DefinitionImplicitMCP *bool             `json:"definition_implicit_mcp,omitzero"`
+	AppConfig             map[string]string `json:"appconfig"`
+	AuthnType             AppAuthnType      `json:"authn_type"`
+	GitAuthName           string            `json:"git_auth_name"`
+	Bindings              []string          `json:"bindings"`
+	MCP                   *MCPConfig        `json:"mcp,omitempty"`                        // the app is an OAuth-protected MCP server, see MCPConfig
+	AppliedSyncId         string            `json:"applied_sync_id"`                      // id of the sync entry which last applied to this app, empty for imperative changes
+	CreatedBySyncId       string            `json:"created_by_sync_id,omitempty"`         // id of the sync entry which created this app, empty for imperative/apply creates; used by sync prune
+	BuilderPublished      bool              `json:"builder_published,omitempty,omitzero"` // app was published by the app builder; enables builder edit sessions
 }
 
 // AppSettings contains the settings for an app. Settings are not version controlled.
