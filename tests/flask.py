@@ -46,8 +46,10 @@ def forward_auth():
     if real_ip != forwarded_for:
         return f"X-Real-IP: got {real_ip}, want {forwarded_for}", 403
 
-    if forwarded_uri == "/forwardtarget/allow":
+    # /forwardtarget is the app of test_containers.yaml, /idleauth that of
+    # container_idle_auth.yaml
+    if forwarded_uri in ("/forwardtarget/allow", "/idleauth/allow"):
         return "", 204
-    if forwarded_uri == "/forwardtarget/disallow":
+    if forwarded_uri in ("/forwardtarget/disallow", "/idleauth/disallow"):
         return "forward auth denied", 403
     return f"unexpected X-Forwarded-Uri: {forwarded_uri}", 403

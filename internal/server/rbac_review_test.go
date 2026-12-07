@@ -483,7 +483,7 @@ func TestPreviewAccessUsesMainAppOwner(t *testing.T) {
 				t.Fatal(err)
 			}
 			recorder := httptest.NewRecorder()
-			server.authenticateAndServeApp(recorder, httptest.NewRequest(http.MethodOptions, "http://localhost/main--preview", nil), preview)
+			server.authenticateAndServeApp(recorder, httptest.NewRequest(http.MethodOptions, "http://localhost/main--preview", nil), preview, nil)
 			if recorder.Code != tc.want {
 				t.Fatalf("got %d, want %d: %s", recorder.Code, tc.want, recorder.Body.String())
 			}
@@ -592,7 +592,7 @@ func TestStageAccessDoesNotLookupMainOwner(t *testing.T) {
 	server.apps = nil
 	defer func() { server.apps = apps }()
 	recorder := httptest.NewRecorder()
-	server.authenticateAndServeApp(recorder, httptest.NewRequest(http.MethodOptions, "http://localhost/myapp", nil), stage)
+	server.authenticateAndServeApp(recorder, httptest.NewRequest(http.MethodOptions, "http://localhost/myapp", nil), stage, nil)
 	if recorder.Code != http.StatusNoContent {
 		t.Fatalf("stage owner access failed: %d %s", recorder.Code, recorder.Body.String())
 	}

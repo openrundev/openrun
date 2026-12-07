@@ -580,6 +580,7 @@ func (a *App) initActions(router *chi.Mux) error {
 	a.actions = make([]*action.Action, 0)
 	if actions == nil {
 		a.Metadata.DefinitionActions = []types.ActionDef{}
+		a.Metadata.DefinitionImplicitMCP = new(bool)
 		return nil
 	}
 
@@ -630,6 +631,15 @@ func (a *App) mountActionsMCP(router *chi.Mux) (err error) {
 	// and no document the implicit actions endpoint at /mcp. Staged here and
 	// published with the router (EffectiveMCP)
 	a.newMCP = nil
+	// Whether the implicit endpoint is mounted for an app without a document,
+	// persisted with the version (as the definition actions are). Worked out
+	// whatever the document is now: the document can be cleared later without
+	// a load of the definition. Before the endpoint is mounted, it is not a
+	// route of the app
+	implicitMCP, _ := types.EffectiveMCP(nil, len(a.actions) > 0)
+	implicitMounted := implicitMCP != nil && !routesTakePath(router, implicitMCP.Path)
+	a.Metadata.DefinitionImplicitMCP = &implicitMounted
+
 	mcp, implicit := types.EffectiveMCP(a.Metadata.MCP, len(a.actions) > 0)
 	if mcp == nil {
 		return nil
@@ -646,7 +656,7 @@ func (a *App) mountActionsMCP(router *chi.Mux) (err error) {
 	if len(a.actions) == 0 {
 		return fmt.Errorf("mcp source %s needs the app to define actions", types.MCPSourceActions)
 	}
-	if implicit && routesTakePath(router, mcp.Path) {
+	if implicit && !implicitMounted {
 		// The endpoint was not asked for: it must not shadow a route or an
 		// action of the app, nor fail the load. A catch-all route (a proxy
 		// or container app) does not count, the endpoint claims the path

@@ -466,7 +466,7 @@ cleanup() {
   remove_session_containers
 
   force_rm metadata app_src config1.json config2.json config_k8s.toml sync_test_id.tmp sqlite_tmp verifyapp_tmp pvverify_tmp pv_generation.txt kube_plugins versionstest disk_usage/config_gen.lock flaskhttp/config_gen.lock
-  force_rm config/ logs/ openrun.toml config_container.toml config_secret_access.toml secret_access_app server.stdout flaskapp kube_flaskapp testauthapp pg_flaskapp todo_flaskapp todo_rbac.json streamlitdev stdev_started.txt plugin_ext storeex_app/config_gen.lock
+  force_rm config/ logs/ openrun.toml config_container.toml config_secret_access.toml secret_access_app server.stdout flaskapp idleauthapp idleauth_state.txt idleauth_state_now.txt kube_flaskapp testauthapp pg_flaskapp todo_flaskapp todo_rbac.json streamlitdev stdev_started.txt plugin_ext storeex_app/config_gen.lock
 
   if [[ -n "$POSTGRES_TEST_CONTAINER_ID" ]]; then
     $CONTAINER_TOOL rm -f "$POSTGRES_TEST_CONTAINER_ID" >/dev/null 2>&1 || true
@@ -946,7 +946,7 @@ done
 POSTGRES_FILES="test_service.yaml test_bindings.yaml test_app_update_bindings.yaml test_postgres.yaml test_postgres_container.yaml test_todo_flow.yaml"
 MYSQL_FILES="test_mysql.yaml"
 REDIS_FILES="test_redis.yaml"
-CONTAINER_FILES="test_containers.yaml container_sidecar.yaml container_jobs.yaml test_postgres_container.yaml test_todo_flow.yaml test_secret_access.yaml"
+CONTAINER_FILES="test_containers.yaml container_idle_auth.yaml container_sidecar.yaml container_jobs.yaml test_postgres_container.yaml test_todo_flow.yaml test_secret_access.yaml"
 LITESTREAM_FILES="test_sqlite_litestream.yaml test_replication_status.yaml test_metadata_litestream.yaml test_metadata_litestream_verify.yaml"
 
 if [[ -n "$ENABLE_POSTGRES" ]] && contains_any "$POSTGRES_FILES"; then
@@ -1229,6 +1229,10 @@ EOF
     if is_selected test_containers.yaml; then
         commander test $VERBOSE test_containers.yaml
         MATCHED_TESTS+=(test_containers.yaml)
+    fi
+    if is_selected container_idle_auth.yaml; then
+        commander test $VERBOSE container_idle_auth.yaml
+        MATCHED_TESTS+=(container_idle_auth.yaml)
     fi
     if is_selected container_sidecar.yaml; then
         commander test $VERBOSE container_sidecar.yaml

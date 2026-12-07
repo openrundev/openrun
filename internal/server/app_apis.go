@@ -502,6 +502,8 @@ func (s *Server) createApp(ctx context.Context, tx types.Transaction,
 				// gates outside the transaction; persist the jobs it found
 				workEntry.Metadata.DefinitionJobs = prep.definitionJobs
 				workEntry.Metadata.DefinitionActions = prep.definitionActions
+				workEntry.Metadata.DefinitionAudit = prep.definitionAudit
+				workEntry.Metadata.DefinitionImplicitMCP = prep.definitionImplicitMCP
 			} else if prep == nil || !prep.gatesHandled {
 				// Load the app (no container) so the app definition's jobs are
 				// persisted with the create, then run its before_deploy jobs. A gate
@@ -1064,8 +1066,34 @@ func (s *Server) checkAuthModifiers(authTypeFull string) (string, *types.Forward
 	}
 }
 
-func (s *Server) authenticateAndServeApp(w http.ResponseWriter, r *http.Request, app *app.App) {
+// authenticateAndServeApp authenticates and authorizes a request to the app,
+// then serves it. initApp is nil for an app which is already initialized.
+// Otherwise the app is loaded but may not be initialized, and it is
+// initialized (its container started) only once the request has passed the
+// checks: a refused request does not wake an app stopped by the idle shutdown
+func (s *Server) authenticateAndServeApp(w http.ResponseWriter, r *http.Request, app *app.App, initApp appInitFunc) {
 	var err error
+	appInit := s.newServedAppInit(r, app, initApp)
+	// The region check runs on the cleaned path: routing resolves dot
+	// segments and doubled slashes (chi CleanPath), so "//mcp" or
+	// "/ui/../mcp" reach the same handler as "/mcp" and must get the same
+	// authentication
+	requestPath := path.Clean(r.URL.Path)
+	var mcp *types.MCPConfig
+	if appInit.pending() {
+		var known bool
+		if mcp, known = storedMCPRegion(app, requestPath); !known {
+			// Whether the request is in the MCP region, which has its own
+			// authentication, can not be told from the app metadata
+			var ok bool
+			if app, ok = appInit.ensureOrFail(w); !ok {
+				return
+			}
+			mcp = loadedMCPRegion(app, requestPath)
+		}
+	} else {
+		mcp = loadedMCPRegion(app, requestPath)
+	}
 	appAuth := app.Metadata.AuthnType
 
 	coreAuth := resolveAppAuth(appAuth, s.Config())
@@ -1079,14 +1107,10 @@ func (s *Server) authenticateAndServeApp(w http.ResponseWriter, r *http.Request,
 	coreAuth = appAuthStr
 	appAuth = types.AppAuthnType(coreAuth)
 
-	// The region check runs on the cleaned path: routing resolves dot
-	// segments and doubled slashes (chi CleanPath), so "//mcp" or
-	// "/ui/../mcp" reach the same handler as "/mcp" and must get the same
-	// authentication
-	if mcp := app.EffectiveMCP(); mcp != nil && inMCPRegion(path.Clean(r.URL.Path), appMCPRegion(app.Path, mcp)) {
+	if mcp != nil {
 		// The MCP region accepts only OpenRun bearer credentials bound to
 		// this app: no cookies, no basic auth, no login redirects
-		s.serveMCPApp(w, r, app, mcp)
+		s.serveMCPApp(w, r, app, mcp, appInit)
 		return
 	}
 
@@ -1269,13 +1293,26 @@ func (s *Server) authenticateAndServeApp(w http.ResponseWriter, r *http.Request,
 	r = r.WithContext(ctx)
 	stripOpenRunCookies(r)
 
-	var appHandler http.Handler
-	if !app.AppConfig.Security.DisableCSRFProtection {
-		// wrap the app with the csrf middleware
-		appHandler = s.csrfMiddleware.Handler(app)
-	} else {
-		appHandler = app
-	}
+	// The request is authenticated and authorized: initialize the app. Runs
+	// after the forward auth check (below), which can still refuse the request
+	var appHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		served, ok := appInit.ensureOrFail(w)
+		if !ok {
+			return
+		}
+		if loadedMCPRegion(served, requestPath) != nil {
+			// The app was replaced by a version which serves this path as
+			// its MCP region, which takes bearer credentials only
+			http.Error(w, "app "+served.AppPathDomain().String()+" was updated, retry the request", http.StatusServiceUnavailable)
+			return
+		}
+		if !served.AppConfig.Security.DisableCSRFProtection {
+			// wrap the app with the csrf middleware
+			s.csrfMiddleware.Handler(served).ServeHTTP(w, r)
+			return
+		}
+		served.ServeHTTP(w, r)
+	})
 	if forwardConfig != nil {
 		appHandler = s.forwardAuthMiddleware(appHandler, forwardConfig)
 	}

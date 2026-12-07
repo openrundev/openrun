@@ -478,9 +478,12 @@ func mcpBearerToken(r *http.Request) (token string, presented bool) {
 }
 
 // serveMCPApp is the request path for the MCP region of an MCP app (called
-// from authenticateAndServeApp in place of the cookie/basic/SSO branches)
-func (s *Server) serveMCPApp(w http.ResponseWriter, r *http.Request, application *app.App, mcp *types.MCPConfig) {
+// from authenticateAndServeApp in place of the cookie/basic/SSO branches).
+// The app may not be initialized yet: appInit initializes it once the request
+// is known to be served, a refused request does not start the app's container
+func (s *Server) serveMCPApp(w http.ResponseWriter, r *http.Request, application *app.App, mcp *types.MCPConfig, appInit *servedAppInit) {
 	appPath, domain := application.Path, application.Domain
+	requestPath := path.Clean(r.URL.Path)
 	if !s.mcpTransportAllowed(r) {
 		// Same rule as the management surface: no challenge on plaintext,
 		// a token in the request has already leaked
@@ -504,25 +507,35 @@ func (s *Server) serveMCPApp(w http.ResponseWriter, r *http.Request, application
 		}
 		http.Error(w, msg, status)
 	}
+	// initServed initializes the app for a request which is going to be
+	// served. False when it can not be, the response is written then
+	initServed := func() bool {
+		served, status, msg := appInit.ensure()
+		if served == nil {
+			if status != 0 {
+				deny(status, msg)
+			}
+			return false
+		}
+		if loadedMCPRegion(served, requestPath) == nil {
+			// The app was replaced by a version without this MCP region
+			deny(http.StatusServiceUnavailable, "app "+served.AppPathDomain().String()+" was updated, retry the request")
+			return false
+		}
+		application = served
+		return true
+	}
 	if r.Method == http.MethodOptions {
 		// CORS preflight from an allowed origin carries no credential by
 		// design, so it is answered here and never reaches the app's
 		// handlers or its upstream: an OPTIONS request is unauthenticated,
-		// and a method agnostic upstream route would otherwise serve it
+		// and a method agnostic upstream route would otherwise serve it.
+		// The answer does not use the app's own cors settings, which are
+		// known only once the app is initialized: an unauthenticated request
+		// must not start the app's container
 		if origin == "" || r.Header.Get("Access-Control-Request-Method") == "" {
 			w.Header().Set("Allow", "GET, POST, DELETE")
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		if application.AppConfig.CORS.AllowOrigin != "" {
-			// The app has its own CORS settings: App.ServeHTTP answers the
-			// preflight from those without running a handler
-			r.Header.Del("Authorization")
-			r.Header.Del("Cookie")
-			anon := &authContext{Context: r.Context(), userId: types.ANONYMOUS_USER, appId: string(application.Id),
-				pathDomain: application.AppPathDomain(), appAuth: application.Metadata.AuthnType,
-				groups: []string{}, customPerms: []string{}}
-			application.ServeHTTP(w, r.WithContext(anon))
 			return
 		}
 		h := w.Header()
@@ -664,5 +677,8 @@ func (s *Server) serveMCPApp(w http.ResponseWriter, r *http.Request, application
 	r.Header.Del("Cookie")
 	// Origin was checked above against the app's allow list; the browser
 	// CSRF wrapper and the +forward_ modifier do not apply to bearer calls
+	if !initServed() {
+		return
+	}
 	application.ServeHTTP(w, r)
 }

@@ -7,21 +7,31 @@ This project uses a date based versioning system for tip releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- A request which fails authentication or authorization no longer starts the container of an app stopped by the idle shutdown. The app is now initialized only after the request passes the checks: the login (401), the `app:access` RBAC check (403), the forward auth service of a `+forward_` auth modifier, and the bearer token and scope checks of an app's MCP endpoint. Before this, the request was rejected but the container was already starting, so scanner traffic kept apps with auth enabled running. Dev apps are still initialized before the checks, as before. Whether an app with actions and no `--mcp` setting serves them at `/mcp` is now stored with the app version, so a request to that path without a valid token does not start the app either ([#121](https://github.com/openrundev/openrun/issues/121)).
+
+## [v1.2612.40] - 2026-12-04
+
 ### Added
+
 - `callback_url` on an `[auth.<name>]` or `[saml.<name>]` entry sets the callback origin for that provider only, in place of `security.callback_url`. The redirect URI of an OAuth/OIDC provider, and the ACS URL, SLO URL and SP entity ID of a SAML provider, are built from it. This allows moving the callback host one identity provider at a time: see "Per-provider callback URL" in the Authentication docs. The value is a scheme, host and optional port, without a path. Its host is accepted for TLS certificates like the host of `security.callback_url`. The key can be set in a dynamic config update, so a `config:update` holder can add such a host. Entries without the key are not affected ([#120](https://github.com/openrundev/openrun/issues/120)).
 
 ### Security
+
 - New `strict_key_exchange` setting in the `[https]` section. When set to `true`, the HTTPS listener no longer accepts the 256 bit elliptic curve key exchanges X25519 and P-256 on their own: it accepts the post-quantum ML-KEM hybrids (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`), `MLKEM1024`, and the P-384 and P-521 curves for clients without post-quantum support. A client which supports only X25519 or P-256 then fails the TLS handshake. The default is `false`, which keeps the previous behavior: the hybrids are preferred and all clients are accepted. See "Strict mode" in the Networking docs.
 - Certificates obtained through ACME now use a P-384 key instead of P-256. The new `https.acme_key_type` setting selects `p384` (default), `rsa4096` or `rsa2048`; `acme_key_type = "p256"` goes back to the previous key type. A certificate which is already stored keeps its P-256 key until it is renewed.
 
 ## [v1.2612.31] - 2026-12-03
 
 ### Added
+
 - Update python-flask appspec worker count to 1
 
 ## [v1.2612.30] - 2026-12-02
 
 ### Added
+
 - New appspecs added in appspecs repo
 - `ignore_email_verified_false = true` on an `[auth.oidc_<name>]` entry treats an `email_verified: false` from the identity provider as if the claim was not sent, and makes the signed ID token's email the user identity. It is for a single-tenant IdP that sends `false` for every user, such as Okta for an app from the Okta Integration Network, and it includes the behavior of `trust_unverified_email`. A claim that is neither `true` nor `false` and an `xms_edov: false` still drop the email, an address that only appears in or differs in the UserInfo response is not trusted, and the server logs a warning at every start while the option is on. The option is refused on the named provider types. Users of such a provider switch from subject to email identities at their next login: see "Switching from subject to email identities" in the Authentication docs ([#119](https://github.com/openrundev/openrun/issues/119)).
 

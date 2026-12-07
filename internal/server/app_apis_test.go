@@ -585,7 +585,7 @@ func TestResolvesDefaultAuthWithForwardModifier(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "http://example.com/myapp", nil)
 			rec := httptest.NewRecorder()
 
-			server.authenticateAndServeApp(rec, req, app)
+			server.authenticateAndServeApp(rec, req, app, nil)
 
 			if rec.Code != http.StatusInternalServerError {
 				t.Fatalf("status: want %d got %d (body %q)", http.StatusInternalServerError, rec.Code, rec.Body.String())
@@ -606,7 +606,7 @@ func TestAuthenticateAndServeAppRedirectsFallbackOAuthToCanonicalHost(t *testing
 	req := httptest.NewRequest(http.MethodGet, "http://unknown.test:8080/myapp?x=1", nil)
 	rec := httptest.NewRecorder()
 
-	server.authenticateAndServeApp(rec, req, app)
+	server.authenticateAndServeApp(rec, req, app, nil)
 
 	if rec.Code != http.StatusFound {
 		t.Fatalf("status: want %d got %d", http.StatusFound, rec.Code)
@@ -627,7 +627,7 @@ func TestAuthenticateAndServeAppRedirectsFallbackSAMLToCanonicalHostForHTMX(t *t
 	req.Header.Set("HX-Request", "true")
 	rec := httptest.NewRecorder()
 
-	server.authenticateAndServeApp(rec, req, app)
+	server.authenticateAndServeApp(rec, req, app, nil)
 
 	if got := rec.Header().Get("HX-Redirect"); got != "https://example.com/myapp?x=1" {
 		t.Fatalf("HX-Redirect: got %q", got)

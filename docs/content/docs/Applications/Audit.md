@@ -32,6 +32,8 @@ The configurable options related to audit events are:
 - `app_config.audit.redact_url`: Set to true to redact the API path for HTTP events. By default, the API path, except for query string, is logged
 - `app_config.audit.skip_http_events`: Set to true to skip HTTP event logging
 
+These options can also be set in the app definition (`app_config` in the `settings` of `ace.app`). OpenRun stores the values set there with each app version, so they also apply to a request which is rejected before the app is started, for example a `POST` denied by forward auth while the app is stopped by idle shutdown. The stored values are worked out again when the params, spec or bindings of the app are updated, since the app definition can read them. For an app version deployed before this was stored, or when the app definition fails to load after such an update, the path of such a request is logged as redacted while the app is stopped. This lasts until the next reload of the app.
+
 The app config options can be set globally in the openrun.toml. It can also be set individually for an app by setting the app metadata. For example,
 
 ```sh
