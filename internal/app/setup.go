@@ -945,7 +945,8 @@ func (a *App) addStaticRoot(router *chi.Mux) error {
 			if cacheControl != "" {
 				w.Header().Set("Cache-Control", cacheControl)
 			}
-			http.ServeContent(w, r, fileName, fi.ModTime(), seeker)
+			// Sends the stored compressed data directly if the client accepts it
+			appfs.ServeFile(w, r, fileName, fi.ModTime(), seeker)
 		})
 
 	}

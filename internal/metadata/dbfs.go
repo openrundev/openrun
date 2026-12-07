@@ -80,6 +80,7 @@ func (f *DbFile) Close() error {
 
 type DbFileReader struct {
 	compressionType    string
+	data               []byte // the raw (possibly compressed) file contents
 	compressedReader   *bytes.Reader
 	uncompressedReader *bytes.Reader
 }
@@ -89,7 +90,7 @@ var _ appfs.CompressedReader = (*DbFileReader)(nil)
 
 func NewDbFileReader(compressionType string, data []byte) *DbFileReader {
 	compressedReader := bytes.NewReader(data)
-	return &DbFileReader{compressionType: compressionType, compressedReader: compressedReader}
+	return &DbFileReader{compressionType: compressionType, data: data, compressedReader: compressedReader}
 }
 
 func (f *DbFileReader) uncompress() error {
@@ -130,8 +131,9 @@ func (f *DbFileReader) Read(dst []byte) (int, error) {
 }
 
 func (f *DbFileReader) ReadCompressed() ([]byte, string, error) {
-	data, err := io.ReadAll(f.compressedReader)
-	return data, f.compressionType, err
+	// Return the raw bytes without consuming compressedReader. The caller can fall back to
+	// Read/Seek (http.ServeContent) after this call, which needs the reader to be intact
+	return f.data, f.compressionType, nil
 }
 
 type DbFileInfo struct {

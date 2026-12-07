@@ -4,6 +4,7 @@
 package appfs
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -16,10 +17,12 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/andybalholm/brotli"
 	"github.com/openrundev/openrun/internal/system"
 	"github.com/openrundev/openrun/internal/types"
 )
@@ -359,9 +362,17 @@ func (h *fsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// If this is a request without Range headers and brotli encoding is accepted,
-	// Return the data which is already in a compressed form
-	served, err := h.serveCompressed(w, r, filename, fi.ModTime(), seeker)
+	ServeFile(w, r, filename, fi.ModTime(), seeker)
+}
+
+const COMPRESSION_TYPE = "br" // brotli uses br as the encoding type
+
+// ServeFile writes the file contents to the response. If the file is stored brotli compressed,
+// the client accepts brotli and there are no Range headers, the compressed data is sent as is,
+// without the need to decompress it. Otherwise the uncompressed contents are served using
+// http.ServeContent. Headers like Cache-Control and ETag have to be set by the caller.
+func ServeFile(w http.ResponseWriter, r *http.Request, filename string, modtime time.Time, content io.ReadSeeker) {
+	served, err := serveCompressed(w, r, filename, modtime, content)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -370,44 +381,169 @@ func (h *fsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	http.ServeContent(w, r, filename, fi.ModTime(), seeker)
+	http.ServeContent(w, r, filename, modtime, content)
 }
 
-const COMPRESSION_TYPE = "br" // brotli uses br as the encoding type
+// acceptsBrotli checks whether the Accept-Encoding header allows a brotli encoded response
+func acceptsBrotli(r *http.Request) bool {
+	for _, headerValue := range r.Header.Values("Accept-Encoding") {
+		for _, entry := range strings.Split(headerValue, ",") {
+			coding, params, _ := strings.Cut(entry, ";")
+			if strings.ToLower(strings.TrimSpace(coding)) != COMPRESSION_TYPE {
+				continue
+			}
 
-func (h *fsHandler) canServeCompressed(r *http.Request) bool {
-	rangeHeader := r.Header.Get("Range")
-	if rangeHeader != "" {
-		// Range headers are being used, fallback to http.ServeContent
-		return false
-	}
-
-	encodingHeader := r.Header.Get("Accept-Encoding")
-	acceptedEncodings := strings.Split(strings.ToLower(encodingHeader), ",")
-	brotliMatchFound := false
-
-	for _, acceptedEncoding := range acceptedEncodings {
-		if strings.TrimSpace(acceptedEncoding) == COMPRESSION_TYPE {
-			brotliMatchFound = true
-			break
+			// br is accepted, unless it is disabled with a zero qvalue (like br;q=0)
+			for _, param := range strings.Split(params, ";") {
+				name, value, _ := strings.Cut(param, "=")
+				if strings.ToLower(strings.TrimSpace(name)) != "q" {
+					continue
+				}
+				if q, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && q <= 0 {
+					return false
+				}
+			}
+			return true
 		}
 	}
 
-	return brotliMatchFound
+	return false
 }
 
 var unixEpochTime = time.Unix(0, 0)
 
+// sniffLen is the number of bytes http.DetectContentType looks at
+const sniffLen = 512
+
+// compressedContentType returns the content type for a brotli compressed file. The file extension
+// is used if it is a known one, otherwise the type is detected from the start of the uncompressed
+// data (same as what http.ServeContent does). Only the first block of the data is decompressed.
+func compressedContentType(filename string, data []byte) (string, error) {
+	if contentType := mime.TypeByExtension(filepath.Ext(filename)); contentType != "" {
+		return contentType, nil
+	}
+
+	buf := make([]byte, sniffLen)
+	n, err := io.ReadFull(brotli.NewReader(bytes.NewReader(data)), buf)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return "", fmt.Errorf("error decompressing %s: %w", filename, err)
+	}
+	return http.DetectContentType(buf[:n]), nil
+}
+
+// etagWeakMatch does the weak comparison of two entity tags
+func etagWeakMatch(a, b string) bool {
+	return strings.TrimPrefix(a, "W/") == strings.TrimPrefix(b, "W/")
+}
+
+// etagStrongMatch does the strong comparison of two entity tags, weak tags never match
+func etagStrongMatch(a, b string) bool {
+	return a == b && strings.HasPrefix(a, `"`)
+}
+
+// scanETag parses one entity tag (like "abc" or W/"abc") from the start of s. It returns the
+// tag and the rest of the string, the tag is empty if s does not start with a valid entity tag.
+// Commas and * are valid characters inside the quotes, so the list cannot be split on commas.
+func scanETag(s string) (etag string, remain string) {
+	start := 0
+	if strings.HasPrefix(s, "W/") {
+		start = 2
+	}
+	if len(s[start:]) < 2 || s[start] != '"' {
+		return "", ""
+	}
+	for i := start + 1; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == 0x21 || c >= 0x23 && c <= 0x7E || c >= 0x80:
+			// etagc character (RFC 9110 section 8.8.3)
+		case c == '"':
+			return s[:i+1], s[i+1:]
+		default:
+			return "", ""
+		}
+	}
+	return "", ""
+}
+
+// etagListMatch checks whether any entity tag in the header values matches the etag,
+// a * entry matches any existing file (even if it has no etag)
+func etagListMatch(headerValues []string, etag string, match func(a, b string) bool) bool {
+	for _, buf := range headerValues {
+		for {
+			buf = strings.TrimLeft(buf, " \t")
+			if buf == "" {
+				break
+			}
+			if buf[0] == ',' {
+				buf = buf[1:]
+				continue
+			}
+			if buf[0] == '*' {
+				return true
+			}
+			candidate, remain := scanETag(buf)
+			if candidate == "" {
+				// Not a valid entity tag, ignore the rest of the value
+				break
+			}
+			if etag != "" && match(candidate, etag) {
+				return true
+			}
+			buf = remain
+		}
+	}
+	return false
+}
+
+// checkPreconditions evaluates the conditional request headers (If-Match, If-Unmodified-Since,
+// If-None-Match and If-Modified-Since) against the ETag response header (if set by the caller)
+// and the modtime. It returns the status to respond with: 304 Not Modified, 412 Precondition
+// Failed, or zero if the file has to be served. This follows the checks which http.ServeContent
+// does for the uncompressed case (RFC 9110 section 13.2.2).
+func checkPreconditions(w http.ResponseWriter, r *http.Request, modtime time.Time) int {
+	etag := w.Header().Get("ETag")
+	hasModtime := !modtime.IsZero() && !modtime.Equal(unixEpochTime)
+	// The Last-Modified header has second level granularity
+	modtime = modtime.Truncate(time.Second)
+	isRead := r.Method == http.MethodGet || r.Method == http.MethodHead
+
+	if ifMatch := r.Header.Values("If-Match"); len(ifMatch) > 0 {
+		// If-Match takes precedence, If-Unmodified-Since is ignored when it is set
+		if !etagListMatch(ifMatch, etag, etagStrongMatch) {
+			return http.StatusPreconditionFailed
+		}
+	} else if hasModtime {
+		if since, err := http.ParseTime(r.Header.Get("If-Unmodified-Since")); err == nil && modtime.After(since) {
+			return http.StatusPreconditionFailed
+		}
+	}
+
+	if noneMatch := r.Header.Values("If-None-Match"); len(noneMatch) > 0 {
+		// If-None-Match takes precedence, If-Modified-Since is ignored when it is set
+		if etagListMatch(noneMatch, etag, etagWeakMatch) {
+			if isRead {
+				return http.StatusNotModified
+			}
+			return http.StatusPreconditionFailed
+		}
+	} else if hasModtime && isRead {
+		if since, err := http.ParseTime(r.Header.Get("If-Modified-Since")); err == nil && !modtime.After(since) {
+			return http.StatusNotModified
+		}
+	}
+
+	return 0
+}
+
 // serveCompressed checks if the compressed file data can be streamed directly to the client, without
 // the need to decompress and then recompress. If the client accepts brotli compressed data and there are no
-// range headers, then this optimization can be used.
-func (h *fsHandler) serveCompressed(w http.ResponseWriter, r *http.Request, filename string, modtime time.Time, content io.ReadSeeker) (bool, error) {
+// range headers, then this optimization can be used. Returns false if nothing was written to the response,
+// the caller has to serve the uncompressed contents in that case.
+func serveCompressed(w http.ResponseWriter, r *http.Request, filename string, modtime time.Time, content io.ReadSeeker) (bool, error) {
 	compressedReader, ok := content.(CompressedReader)
 	if !ok {
 		// Disk backed files are not stored compressed, skip the header checks
-		return false, nil
-	}
-	if !h.canServeCompressed(r) {
 		return false, nil
 	}
 
@@ -421,21 +557,43 @@ func (h *fsHandler) serveCompressed(w http.ResponseWriter, r *http.Request, file
 		return false, nil
 	}
 
-	contentType := mime.TypeByExtension(filepath.Ext(filename))
-	if contentType == "" {
+	// The response for this file depends on the request Accept-Encoding. Set Vary on the
+	// uncompressed response also, so that shared caches keep the two variants apart
+	w.Header().Add("Vary", "Accept-Encoding")
+
+	if r.Header.Get("Range") != "" || !acceptsBrotli(r) {
+		// Range headers are being used or brotli is not accepted, fallback to http.ServeContent
 		return false, nil
 	}
 
 	if !modtime.IsZero() && !modtime.Equal(unixEpochTime) {
 		w.Header().Set("Last-Modified", modtime.UTC().Format(http.TimeFormat))
 	}
-	w.Header().Set("Content-Type", contentType)
+
+	switch checkPreconditions(w, r, modtime) {
+	case http.StatusNotModified:
+		w.WriteHeader(http.StatusNotModified)
+		return true, nil
+	case http.StatusPreconditionFailed:
+		w.WriteHeader(http.StatusPreconditionFailed)
+		return true, nil
+	}
+
+	contentType := w.Header().Get("Content-Type")
+	if contentType == "" {
+		contentType, err = compressedContentType(filename, data)
+		if err != nil {
+			return false, err
+		}
+		w.Header().Set("Content-Type", contentType)
+	}
 	w.Header().Set("Content-Encoding", COMPRESSION_TYPE)
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.Header().Set("X-OpenRun-Compressed", "true")
-	w.Header().Add("Vary", "Accept-Encoding")
 	w.WriteHeader(http.StatusOK)
-	w.Write(data) //nolint:errcheck
+	if r.Method != http.MethodHead {
+		w.Write(data) //nolint:errcheck
+	}
 
 	return true, nil
 }
