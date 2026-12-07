@@ -7,6 +7,8 @@ This project uses a date based versioning system for tip releases.
 
 ## [Unreleased]
 
+## [v1.2612.70] - 2026-12-07
+
 ### Fixed
 
 - A request which fails authentication or authorization no longer starts the container of an app stopped by the idle shutdown. The app is now initialized only after the request passes the checks: the login (401), the `app:access` RBAC check (403), the forward auth service of a `+forward_` auth modifier, and the bearer token and scope checks of an app's MCP endpoint. Before this, the request was rejected but the container was already starting, so scanner traffic kept apps with auth enabled running. Dev apps are still initialized before the checks, as before. Whether an app with actions and no `--mcp` setting serves them at `/mcp` is now stored with the app version, so a request to that path without a valid token does not start the app either ([#121](https://github.com/openrundev/openrun/issues/121)).
