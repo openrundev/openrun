@@ -35,6 +35,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -79,6 +80,31 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// runMockOIDC starts the mock identity provider with its requests handled
+// one at a time: its session store is a plain map, which the race detector
+// flags when simultaneous logins reach the provider together
+func runMockOIDC() (*mockoidc.MockOIDC, error) {
+	m, err := mockoidc.NewServer(nil)
+	if err != nil {
+		return nil, err
+	}
+	var mu sync.Mutex
+	if err := m.AddMiddleware(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			next.ServeHTTP(w, r)
+		})
+	}); err != nil {
+		return nil, err
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	return m, m.Start(ln, nil)
+}
+
 func setupAndRun(m *testing.M) (int, error) {
 	binPath := os.Getenv("OPENRUN_TEST_BROWSER")
 	if binPath == "" {
@@ -91,7 +117,7 @@ func setupAndRun(m *testing.M) (int, error) {
 	}
 
 	var err error
-	oidc, err = mockoidc.Run()
+	oidc, err = runMockOIDC()
 	if err != nil {
 		return 1, fmt.Errorf("mock oidc: %w", err)
 	}
