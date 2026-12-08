@@ -735,6 +735,27 @@ func samlGroups(groupsAttr string, values saml2.Values) []string {
 	)
 }
 
+// pendingLoginRetryLink returns the link back to the app for an ACS post
+// which failed, "" unless its relay state names a pending login of the
+// provider. See retryLinkWithoutQuery
+func (s *SAMLManager) pendingLoginRetryLink(r *http.Request, providerName string) string {
+	sessionId, err := base64.URLEncoding.DecodeString(r.PostFormValue("RelayState"))
+	if err != nil || !strings.HasPrefix(string(sessionId), types.SAML_SESSION_KV_PREFIX) {
+		return ""
+	}
+	stateMap, err := s.db.FetchKV(r.Context(), string(sessionId))
+	if err != nil {
+		return ""
+	}
+	auth, ok := stateValueBool(stateMap, AUTH_KEY)
+	provider, _ := stateValueString(stateMap, PROVIDER_NAME_KEY)
+	if !ok || auth || provider != providerName {
+		return ""
+	}
+	redirectUrl, _ := stateValueString(stateMap, REDIRECT_URL)
+	return retryLinkWithoutQuery(redirectUrl, s.redirectHostAllowed)
+}
+
 func (s *SAMLManager) acs(w http.ResponseWriter, r *http.Request) {
 	providerName := chi.URLParam(r, "provider")
 	sp := s.getProvider(providerName)
@@ -749,51 +770,63 @@ func (s *SAMLManager) acs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "parse form: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	// A post which cannot complete its login gets a page which links back to
+	// the app when the relay state names a pending login, instead of a bare
+	// error: see loginRetryPage. Nothing on this endpoint shows that the
+	// caller is the browser which started the login, so the link is the one
+	// without the parameters of the original request
+	requestId := system.GetContextRequestId(r.Context())
+	// Until the state row is read below, the link is looked up from the
+	// relay state when a check fails
+	retryLink := func() string { return s.pendingLoginRetryLink(r, providerName) }
+	fail := func(status int, message string) {
+		loginRetryPage(w, status, message, retryLink())
+	}
 	b64Response := r.PostFormValue("SAMLResponse")
 	if b64Response == "" {
-		http.Error(w, "missing SAMLResponse", http.StatusBadRequest)
+		fail(http.StatusBadRequest, "missing SAMLResponse")
 		return
 	}
 	ai, err := sp.RetrieveAssertionInfo(b64Response)
 	if err != nil {
-		s.Warn().Err(err).Msg("SAML assertion invalid")
-		http.Error(w, "assertion invalid", http.StatusUnauthorized)
+		s.Warn().Err(err).Str("provider", providerName).Str("request_id", requestId).Msg("SAML assertion invalid")
+		fail(http.StatusUnauthorized, "assertion invalid")
 		return
 	}
 
 	if ai.WarningInfo.InvalidTime {
-		http.Error(w, "assertion invalid time", http.StatusUnauthorized)
+		fail(http.StatusUnauthorized, "assertion invalid time")
 		return
 	}
 
 	if ai.WarningInfo.NotInAudience {
-		http.Error(w, "assertion invalid audience", http.StatusUnauthorized)
+		fail(http.StatusUnauthorized, "assertion invalid audience")
 		return
 	}
 
 	if ai.WarningInfo.OneTimeUse {
 		// IdP explicitly marked the assertion for one-time use; we do not keep a
 		// consumed-assertion cache, so reject rather than risk a replay.
-		http.Error(w, "assertion marked one-time-use", http.StatusUnauthorized)
+		fail(http.StatusUnauthorized, "assertion marked one-time-use")
 		return
 	}
 
 	// We consume one identity per login. Reject ambiguous assertion sets and
 	// require an explicit audience (the library permits absent restrictions).
 	if len(ai.Assertions) != 1 {
-		http.Error(w, "expected exactly one assertion", http.StatusUnauthorized)
+		fail(http.StatusUnauthorized, "expected exactly one assertion")
 		return
 	}
 	assertion := &ai.Assertions[0]
 	if assertion.Conditions == nil || len(assertion.Conditions.AudienceRestrictions) == 0 {
-		http.Error(w, "assertion missing audience restriction", http.StatusUnauthorized)
+		fail(http.StatusUnauthorized, "assertion missing audience restriction")
 		return
 	}
 
 	if ai.NameID == "" {
 		// An empty NameID would produce an authenticated-but-unusable session
 		// that returns an error on every subsequent request.
-		http.Error(w, "assertion has empty NameID", http.StatusUnauthorized)
+		fail(http.StatusUnauthorized, "assertion has empty NameID")
 		return
 	}
 
@@ -806,68 +839,77 @@ func (s *SAMLManager) acs(w http.ResponseWriter, r *http.Request) {
 	groups := samlGroups(config.GroupsAttr, ai.Values)
 
 	if r.PostFormValue("RelayState") == "" {
-		http.Error(w, "relay is required", http.StatusBadRequest)
+		fail(http.StatusBadRequest, "relay is required")
 		return
 	}
 	sessionIdBytes, err := base64.URLEncoding.DecodeString(r.PostFormValue("RelayState"))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		fail(http.StatusBadRequest, "error matching session state")
 		return
 	}
 	sessionId := string(sessionIdBytes)
 	// The relay state is a keystore key: only a pre-login row of this flow
 	// may be read and consumed through it, never a row of another namespace
 	if !strings.HasPrefix(sessionId, types.SAML_SESSION_KV_PREFIX) {
-		http.Error(w, "error matching session state", http.StatusBadRequest)
+		fail(http.StatusBadRequest, "error matching session state")
 		return
 	}
 	stateMap, err := s.db.FetchKV(r.Context(), sessionId)
 	if err != nil {
-		s.Error().Err(err).Msg("error fetching login state")
-		http.Error(w, "error fetching login state", http.StatusInternalServerError)
+		// The row of a login which completed or expired is gone: a post
+		// repeated from the history, or an assertion which arrived late
+		s.Debug().Err(err).Str("provider", providerName).Str("request_id", requestId).Msg("ACS post for an unknown, expired or completed login state")
+		loginRetryPage(w, http.StatusBadRequest, loginStateUnknownMessage, "")
 		return
 	}
+	// The row is read: no link unless it is a pending login of this provider
+	retryLink = func() string { return "" }
 
 	stateProviderName, ok := stateValueString(stateMap, PROVIDER_NAME_KEY)
 	if !ok || stateProviderName != providerName {
-		http.Error(w, "error matching session state", http.StatusInternalServerError)
+		fail(http.StatusInternalServerError, "error matching session state")
 		return
 	}
 	auth, ok := stateValueBool(stateMap, AUTH_KEY)
 	if !ok || auth {
-		http.Error(w, "error matching session state, expected auth to be false", http.StatusInternalServerError)
+		fail(http.StatusInternalServerError, "error matching session state, expected auth to be false")
 		return
 	}
+	// The link is fixed here: a check below can fail after the row is
+	// consumed (by this post or by a concurrent one)
+	pendingRedirect, _ := stateValueString(stateMap, REDIRECT_URL)
+	pendingLink := retryLinkWithoutQuery(pendingRedirect, s.redirectHostAllowed)
+	retryLink = func() string { return pendingLink }
 
 	// Bind the signed assertion to this login. The library accepts unsigned
 	// Response envelopes containing signed assertions, so the outer InResponseTo
 	// alone is attacker-controlled and cannot prevent assertion replay.
 	expectedRequestID, ok := stateValueString(stateMap, REQUEST_ID_KEY)
 	if !ok || expectedRequestID == "" {
-		http.Error(w, "error matching session state", http.StatusInternalServerError)
+		fail(http.StatusInternalServerError, "error matching session state")
 		return
 	}
 	if assertion.Subject == nil || assertion.Subject.SubjectConfirmation == nil ||
 		assertion.Subject.SubjectConfirmation.SubjectConfirmationData == nil ||
 		assertion.Subject.SubjectConfirmation.SubjectConfirmationData.InResponseTo != expectedRequestID {
-		http.Error(w, "assertion InResponseTo mismatch", http.StatusUnauthorized)
+		fail(http.StatusUnauthorized, "assertion InResponseTo mismatch")
 		return
 	}
 	response, err := sp.ValidateEncodedResponse(b64Response)
 	if err != nil {
-		s.Warn().Err(err).Msg("SAML response invalid")
-		http.Error(w, "response invalid", http.StatusUnauthorized)
+		s.Warn().Err(err).Str("provider", providerName).Str("request_id", requestId).Msg("SAML response invalid")
+		fail(http.StatusUnauthorized, "response invalid")
 		return
 	}
 	if response.InResponseTo != expectedRequestID {
-		http.Error(w, "assertion InResponseTo mismatch", http.StatusUnauthorized)
+		fail(http.StatusUnauthorized, "assertion InResponseTo mismatch")
 		return
 	}
 	s.Trace().Str("user_id", ai.NameID).Str("provider_name", providerName).Msgf("authenticated saml user with groups %+v", groups)
 
 	redirectUrl, ok := stateValueString(stateMap, REDIRECT_URL)
 	if !ok {
-		http.Error(w, "error matching session state", http.StatusBadRequest)
+		fail(http.StatusBadRequest, "error matching session state")
 		return
 	}
 
@@ -884,7 +926,7 @@ func (s *SAMLManager) acs(w http.ResponseWriter, r *http.Request) {
 	}
 	if !completionRedirectAllowed(redirectParsed, s.redirectHostAllowed) {
 		s.Warn().Str("redirect", redirectUrl).Msg("login redirect names a host this server does not serve")
-		http.Error(w, "error matching session state, redirect host not served", http.StatusBadRequest)
+		fail(http.StatusBadRequest, "error matching session state, redirect host not served")
 		return
 	}
 
@@ -906,7 +948,7 @@ func (s *SAMLManager) acs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !consumed {
-		http.Error(w, "error matching session state, login already completed", http.StatusBadRequest)
+		fail(http.StatusBadRequest, loginAlreadyCompletedMessage)
 		return
 	}
 	completeKey, err := passwd.GenerateRandomKey(24)
@@ -960,7 +1002,7 @@ func (s *SAMLManager) redirect(w http.ResponseWriter, r *http.Request) {
 	// in the cookie and then redirect to original url
 	stateMap, err := s.db.FetchKV(r.Context(), sessionId)
 	if err != nil {
-		http.Error(w, "error matching session state, start the login again", http.StatusBadRequest)
+		loginRetryPage(w, http.StatusBadRequest, loginStateUnknownMessage, "")
 		return
 	}
 
@@ -1001,7 +1043,7 @@ func (s *SAMLManager) redirect(w http.ResponseWriter, r *http.Request) {
 	// of the row: the completion token alone does not mint a session
 	loginCookie, ok := checkLoginCookie(r, stateMap)
 	if !ok {
-		loginCookieMissing(w, redirectUrl)
+		loginCookieMissing(w, redirectUrl, s.redirectHostAllowed)
 		return
 	}
 
@@ -1014,7 +1056,8 @@ func (s *SAMLManager) redirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !consumed {
-		http.Error(w, "error matching session state, login already completed", http.StatusBadRequest)
+		// The login cookie matched: this is the browser of the login
+		loginRetryPage(w, http.StatusBadRequest, loginAlreadyCompletedMessage, redirectUrl)
 		return
 	}
 

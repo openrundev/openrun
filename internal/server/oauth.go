@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/sessions"
@@ -623,7 +624,7 @@ func (s *OAuthManager) providerLogin(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	_, stateMap, ok := s.pendingLoginState(r, state)
 	if !ok {
-		http.Error(w, "error matching session state, start the login again", http.StatusBadRequest)
+		loginRetryPage(w, http.StatusBadRequest, loginStateUnknownMessage, "")
 		return
 	}
 	authUrl, err := providerAuthURL(providerName, stateMap)
@@ -631,7 +632,8 @@ func (s *OAuthManager) providerLogin(w http.ResponseWriter, r *http.Request) {
 		// A row without a provider session is a login started before an
 		// upgrade, or the provider was removed since
 		s.Warn().Err(err).Str("provider", providerName).Msg("no provider session for the login state")
-		http.Error(w, "error matching session state, start the login again", http.StatusBadRequest)
+		redirectUrl, _ := stateValueString(stateMap, REDIRECT_URL)
+		loginRetryPage(w, http.StatusBadRequest, loginStateUnknownMessage, retryLinkWithoutQuery(redirectUrl, s.redirectHostAllowed))
 		return
 	}
 	setPerLoginCookie(w, bindingCookieName(state), bindingCookieValue(s.bindingKey, providerName, state),
@@ -680,6 +682,20 @@ var completeProviderAuth = func(providerName, marshaledSession string, params ur
 	return provider.FetchUser(providerSession)
 }
 
+// truncateForLog bounds a value an anonymous caller chose before it is logged
+func truncateForLog(value string) string {
+	const maxLen = 200
+	if len(value) <= maxLen {
+		return value
+	}
+	// Cut on a character boundary
+	end := maxLen
+	for end > 0 && !utf8.RuneStart(value[end]) {
+		end--
+	}
+	return value[:end] + "..."
+}
+
 func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	if state == "" {
@@ -690,12 +706,26 @@ func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 
 	// The login is looked up by its own state: a callback which fails (an
 	// unknown, expired or already completed state, a wrong browser, an error
-	// at the provider) touches nothing of another login in flight
+	// at the provider) touches nothing of another login in flight.
+	//
+	// A callback which fails gets a page instead of a bare error: the url
+	// stays in the tab, the history and a restored session, and reloading it
+	// can only fail again. The page links back to the app where it is known
+	requestId := system.GetContextRequestId(r.Context())
 	sessionId, stateMap, ok := s.pendingLoginState(r, state)
 	if !ok {
-		http.Error(w, "error matching session state, start the login again", http.StatusBadRequest)
+		s.Debug().Str("provider", providerName).Str("request_id", requestId).Msg("callback for an unknown, expired or completed login state")
+		loginRetryPage(w, http.StatusBadRequest, loginStateUnknownMessage, "")
 		return
 	}
+	// The link of the retry pages is the app url without its query. The
+	// binding cookie checked below shows that the caller went through the
+	// provider login step with this state, which anyone holding the state
+	// can do: it does not show that the caller is the browser which started
+	// the login, only the login cookie on the app domain does. No caller of
+	// this endpoint gets the parameters of the original request
+	redirectUrl, _ := stateValueString(stateMap, REDIRECT_URL)
+	retryUrl := retryLinkWithoutQuery(redirectUrl, s.redirectHostAllowed)
 
 	// The callback completes only in a browser which went through the
 	// provider login step for this state. The session is bound to the
@@ -703,7 +733,19 @@ func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 	// cookie); this check stops a callback url opened elsewhere before the
 	// code is exchanged
 	if !perLoginCookieMatches(r, bindingCookieName(state), bindingCookieValue(s.bindingKey, providerName, state)) {
-		http.Error(w, "error matching session state, start the login again", http.StatusBadRequest)
+		s.Debug().Str("provider", providerName).Str("request_id", requestId).Msg("callback without the binding cookie of its login state")
+		loginRetryPage(w, http.StatusBadRequest, loginStateOtherBrowserMessage, retryUrl)
+		return
+	}
+
+	// An error response of the provider (the user denied the consent, the
+	// provider's session ended): there is no code to exchange
+	if providerError := r.URL.Query().Get("error"); providerError != "" && r.URL.Query().Get("code") == "" {
+		s.Warn().Str("provider", providerName).Str("request_id", requestId).
+			Str("error", truncateForLog(providerError)).
+			Str("error_description", truncateForLog(r.URL.Query().Get("error_description"))).
+			Msg("identity provider returned an error to the callback")
+		loginRetryPage(w, http.StatusBadRequest, loginProviderDeniedMessage, retryUrl)
 		return
 	}
 
@@ -712,8 +754,8 @@ func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// The provider's error can echo its token endpoint response: logged,
 		// not returned to the anonymous caller
-		s.Warn().Err(err).Msg("failed to complete user auth")
-		http.Error(w, "login with the identity provider failed", http.StatusInternalServerError)
+		s.Warn().Err(err).Str("provider", providerName).Str("request_id", requestId).Msg("failed to complete user auth")
+		loginRetryPage(w, http.StatusInternalServerError, loginProviderFailedMessage, retryUrl)
 		return
 	}
 
@@ -822,9 +864,11 @@ func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	redirectUrl, ok := stateValueString(stateMap, REDIRECT_URL)
+	// A row without a usable redirect url has no app to link back to
+	// (retryUrl is empty for it)
+	redirectUrl, ok = stateValueString(stateMap, REDIRECT_URL)
 	if !ok {
-		http.Error(w, "error matching session state", http.StatusBadRequest)
+		loginRetryPage(w, http.StatusBadRequest, "error matching session state", retryUrl)
 		return
 	}
 	redirectParsed, err := url.Parse(redirectUrl)
@@ -834,7 +878,7 @@ func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	if !completionRedirectAllowed(redirectParsed, s.redirectHostAllowed) {
 		s.Warn().Str("redirect", redirectUrl).Msg("login redirect names a host this server does not serve")
-		http.Error(w, "error matching session state, redirect host not served", http.StatusBadRequest)
+		loginRetryPage(w, http.StatusBadRequest, "error matching session state, redirect host not served", retryUrl)
 		return
 	}
 
@@ -856,7 +900,9 @@ func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if completeId == "" {
-		http.Error(w, "error matching session state, login already completed", http.StatusBadRequest)
+		// A duplicate of the callback (a double submit at the provider, a
+		// reload) which lost to the one that completed the login
+		loginRetryPage(w, http.StatusBadRequest, loginAlreadyCompletedMessage, retryUrl)
 		return
 	}
 	// The binding cookie of the (pre-login) state is done with
@@ -996,7 +1042,7 @@ func (s *OAuthManager) redirect(w http.ResponseWriter, r *http.Request) {
 	// in the cookie and then redirect to original url
 	stateMap, err := s.db.FetchKV(r.Context(), sessionId)
 	if err != nil {
-		http.Error(w, "error matching session state, start the login again", http.StatusBadRequest)
+		loginRetryPage(w, http.StatusBadRequest, loginStateUnknownMessage, "")
 		return
 	}
 
@@ -1032,7 +1078,7 @@ func (s *OAuthManager) redirect(w http.ResponseWriter, r *http.Request) {
 	// of the row: the completion token alone does not mint a session
 	loginCookie, ok := checkLoginCookie(r, stateMap)
 	if !ok {
-		loginCookieMissing(w, redirectUrl)
+		loginCookieMissing(w, redirectUrl, s.redirectHostAllowed)
 		return
 	}
 
@@ -1045,7 +1091,8 @@ func (s *OAuthManager) redirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !consumed {
-		http.Error(w, "error matching session state, login already completed", http.StatusBadRequest)
+		// The login cookie matched: this is the browser of the login
+		loginRetryPage(w, http.StatusBadRequest, loginAlreadyCompletedMessage, redirectUrl)
 		return
 	}
 

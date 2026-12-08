@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -795,5 +796,130 @@ func TestFormLoginFailureRateLimited(t *testing.T) {
 	}
 	if rec := submit("192.0.2.11:1000", "secret"); rec.Code != http.StatusFound {
 		t.Fatalf("submit from another IP: status %d, want 302", rec.Code)
+	}
+}
+
+// A login state entry which cannot be completed renders the expired page
+// (with the link back to the app when it is one this server serves) instead
+// of a bare error
+func TestFormLoginMalformedStateRendersExpiredPage(t *testing.T) {
+	db := NewInmemoryKVStore()
+	store := NewKVSessionStore(db,
+		[]byte("test-session-key-32bytes-long!!!"),
+		[]byte("test-session-block-32bytes-key!!"),
+	)
+	store.Options.Secure = false
+	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &types.ServerConfig{}
+	cfg.AdminUser = "admin"
+	cfg.Security.AdminPasswordBcrypt = string(hash)
+	cfg.Security.AuthCallbackDomain = "auth."
+	cfg.System.DefaultDomain = "localhost"
+	logger := types.NewLogger(&types.LogConfig{Level: "ERROR"})
+	manager, err := NewFormLoginManager(logger, func() *types.ServerConfig { return cfg },
+		store, db, NewAdminBasicAuth(logger, cfg), nil, false)
+	if err != nil {
+		t.Fatalf("NewFormLoginManager failed: %v", err)
+	}
+
+	beginRec := httptest.NewRecorder()
+	if !manager.beginLogin(beginRec, httptest.NewRequest("GET", "http://localhost:25222/app1?token=secret", nil), "system") {
+		t.Fatal("beginLogin did not start the flow")
+	}
+	loginURL, err := url.Parse(beginRec.Result().Header.Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginState := loginURL.Query().Get("state")
+	stateKey, err := base64.URLEncoding.DecodeString(loginState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateMap, err := db.FetchKV(t.Context(), string(stateKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The state alone does not show which browser started the login: the
+	// expired page links to the app without the query of the original
+	// request. The complete step links to the full url once the nonce cookie
+	// matched
+	const appLink = `href="http://localhost:25222/app1"`
+	const fullLink = `href="http://localhost:25222/app1?token=secret"`
+
+	// 1. The correct password for a login whose app url is not on a host
+	// this server serves: the expired page without a link, nothing consumed
+	manager.redirectHostAllowed = func(string) bool { return false }
+	form := url.Values{"state": {loginState}, "system-username": {"admin"}, "system-password": {"secret"}}
+	submit := httptest.NewRequest("POST", "http://auth.localhost:25222"+formLoginPath+"/system", strings.NewReader(form.Encode()))
+	submit.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("authtype", "system")
+	submit = submit.WithContext(context.WithValue(submit.Context(), chi.RouteCtxKey, rctx))
+	w := httptest.NewRecorder()
+	manager.loginSubmit(w, submit)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "expired") || strings.Contains(w.Body.String(), appLink) {
+		t.Fatalf("submit for a host not served: %d %s", w.Code, w.Body.String())
+	}
+	if _, err := db.FetchKV(t.Context(), string(stateKey)); err != nil {
+		t.Fatal("refused submit consumed the login state")
+	}
+	// The same holds for the expired page of the other steps: a login past
+	// its deadline is not linked back to a host which is not served
+	expired := map[string]any{PROVIDER_NAME_KEY: "system", REDIRECT_URL: stateMap[REDIRECT_URL], LOGIN_DEADLINE_KEY: int64(0)}
+	expiredKey := types.FORM_LOGIN_KV_PREFIX + "expired-login"
+	if err := db.StoreKV(t.Context(), expiredKey, expired, nil); err != nil {
+		t.Fatal(err)
+	}
+	page := func() string {
+		w := httptest.NewRecorder()
+		manager.loginPage(w, httptest.NewRequest("GET", "http://auth.localhost:25222"+formLoginPath+"?state="+
+			base64.URLEncoding.EncodeToString([]byte(expiredKey)), nil))
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "expired") {
+			t.Fatalf("expired login page: %d %s", w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	if strings.Contains(page(), appLink) {
+		t.Fatal("expired page links to a host which is not served")
+	}
+	manager.redirectHostAllowed = nil
+	if body := page(); !strings.Contains(body, appLink) || strings.Contains(body, "secret") {
+		t.Fatalf("expired page of a served host: want the link back without the query: %s", body)
+	}
+
+	// 2. A completion entry without a user, in the browser of the login
+	// (nonce cookie): the expired page with the link back, no session
+	completeKey := types.FORM_LOGIN_KV_PREFIX + "malformed-completion"
+	completion := map[string]any{
+		AUTH_KEY: true, PROVIDER_NAME_KEY: "system", REDIRECT_URL: stateMap[REDIRECT_URL], NONCE_KEY: stateMap[NONCE_KEY],
+		LOGIN_DEADLINE_KEY: time.Now().Add(time.Minute).Unix(),
+	}
+	expireAt := time.Now().Add(time.Minute)
+	if err := db.StoreKV(t.Context(), completeKey, completion, &expireAt); err != nil {
+		t.Fatal(err)
+	}
+	complete := httptest.NewRequest("GET", "http://localhost:25222"+formCompletePath+"?state="+
+		base64.URLEncoding.EncodeToString([]byte(completeKey)), nil)
+	for _, c := range beginRec.Result().Cookies() {
+		complete.AddCookie(c)
+	}
+	w = httptest.NewRecorder()
+	manager.complete(w, complete)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "expired") || !strings.Contains(w.Body.String(), fullLink) {
+		t.Fatalf("complete with a malformed entry: %d %s", w.Code, w.Body.String())
+	}
+	if len(w.Result().Cookies()) != 0 {
+		t.Fatalf("refused complete set cookies: %v", w.Result().Cookies())
+	}
+
+	// 3. The same entry without the nonce cookie: not known to be the
+	// browser of the login, so the link has no query
+	w = httptest.NewRecorder()
+	manager.complete(w, httptest.NewRequest("GET", complete.URL.String(), nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), appLink) || strings.Contains(w.Body.String(), "secret") {
+		t.Fatalf("complete without the nonce cookie: %d %s", w.Code, w.Body.String())
 	}
 }
