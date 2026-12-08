@@ -7,8 +7,6 @@ This project uses a date based versioning system for tip releases.
 
 ## [Unreleased]
 
-## [v1.2612.80] - 2026-12-08
-
 ### Added
 
 - The first OAuth/OIDC login after a sign-out now asks the identity provider to show a screen. Before this, the provider's own session was still open, so opening the app again signed the user back in silently and the sign-out appeared to do nothing. A sign-out is remembered in a cookie on the app host, and the next login with that provider sends a `prompt` parameter: `select_account` for `google`, `github` and an `oidc` entry with Google's discovery URL, `login` for the other `oidc` entries, `okta`, `auth0`, `azuread` and `microsoftonline`. The other provider types send nothing. This applies to one login, later logins are silent again. The new `logout_prompt` option on an auth entry selects `login` or `select_account`, and `none` keeps the previous behavior. An `oidc` entry for a provider which does not accept `prompt=login` has to set the option, otherwise the provider shows an error page on the first login after a sign-out. This does not end the session at the provider ([#125](https://github.com/openrundev/openrun/issues/125)).
