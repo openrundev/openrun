@@ -48,8 +48,48 @@ A single sign-out page is served on the app domain at `/_openrun/logout`, and it
 - The low-level `POST /_openrun/logout/<provider>` route remains for callers that want to target one provider.
 
 {{< callout type="info" >}}
-For SSO, clearing the local cookie ends the OpenRun session but does not perform IdP-side single logout (SAML SLO / OIDC end-session), so a subsequent login may complete silently through the IdP's own session.
+For SSO, clearing the local cookie ends the OpenRun session but does not perform IdP-side single logout (SAML SLO / OIDC end-session). The session at the identity provider stays open. For SAML, a subsequent login may complete silently through that session unless `force_authn` is set. For OAuth/OIDC, the first login after a sign-out asks the provider to show a screen, as described below.
 {{< /callout >}}
+
+#### Signing in again after a sign-out
+
+After a sign-out, the identity provider usually still has its own session for the browser. Without a prompt, opening the app again would sign the user back in with no screen, and the sign-out would look like it did nothing.
+
+For OAuth/OIDC providers, a sign-out (through `/_openrun/logout` or `/_openrun/logout/<provider>`) is remembered in the browser. The next login with that provider on the same host adds a `prompt` parameter to the request sent to the provider, so the provider shows its login page or its account chooser. This applies to that one login: later logins are silent again, also when that login was not completed. A login which starts because the session expired is not affected.
+
+The `logout_prompt` option on the auth entry sets the value which is sent:
+
+| Value            | Behavior                                                                      |
+| :--------------- | :---------------------------------------------------------------------------- |
+| `login`          | The provider asks the user to sign in again                                   |
+| `select_account` | The provider shows its account chooser                                        |
+| `none`           | No `prompt` is sent. The login may complete without a screen, as it did before |
+
+When the option is not set, the default depends on the provider type:
+
+| Provider type                                         | Default          |
+| :---------------------------------------------------- | :--------------- |
+| `google`, `github`                                    | `select_account` |
+| `oidc` with Google's discovery URL                    | `select_account` |
+| `oidc`, `okta`, `auth0`, `azuread`, `microsoftonline` | `login`          |
+| `gitlab`, `bitbucket`, `amazon`, `digitalocean`       | `none`           |
+
+For example, to show the Microsoft Entra ID account chooser instead of its login page:
+
+```toml
+[auth.oidc_entra]
+key = "abcdefgh"
+secret = "mysecret"
+discovery_url = "https://login.microsoftonline.com/TENANT_ID/v2.0/.well-known/openid-configuration"
+logout_prompt = "select_account"
+```
+
+{{< callout type="warning" >}}
+Use a value the provider accepts. A provider which does not accept the value shows its own error page instead of returning to OpenRun, so the first login after each sign-out fails. Opening the app again starts a login without the prompt, which works. Google accepts `select_account` and not `login`, so `login` is rejected in the config for a Google entry. For an `oidc` entry with another provider, check the provider's documentation, sign out once and sign in again after adding the entry, and set `logout_prompt = "none"` if the provider accepts neither value.
+{{< /callout >}}
+
+- **Scope:** the sign-out is remembered in a cookie on the app host, for 30 days or until the next login with that provider starts. Signing out on one host does not change logins on another host.
+- **Not a security control:** the prompt is a request to the provider, and the cookie is held by the browser. It makes the sign-out visible to the user. It does not guarantee that the user authenticates again, and it does not end the session at the provider.
 
 ### Auth callback domain
 
@@ -299,6 +339,7 @@ The config details depend on the provider type. The `key` is generally the Clien
 | Provider | Option                                   | Meaning                                                                                                                                                                                                                                                                                                                                              |
 | :------- | :--------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | all      | `callback_url` (optional)                | The callback origin for this provider only, in place of `security.callback_url`. See [Per-provider callback URL]({{< ref "#per-provider-callback-url" >}})                                                                                                                                                                                           |
+| all      | `logout_prompt` (optional)               | The `prompt` value sent to the provider for the first login after a sign-out: `login`, `select_account` or `none`. See [Signing in again after a sign-out]({{< ref "#signing-in-again-after-a-sign-out" >}}) |
 | `google` | `hosted_domain` (optional)               | The domain name to verify for the logged-in user. For example, this can be set to `openrun.dev`                                                                                                                                                                                                                                                      |
 | `okta`   | `org_url` (required)                     | The tenant URL to verify                                                                                                                                                                                                                                                                                                                             |
 | `auth0`  | `domain` (required)                      | The Auth0 domain                                                                                                                                                                                                                                                                                                                                     |

@@ -1310,6 +1310,11 @@ type AuthConfig struct {
 	// provider is built from. Its host is served and gets a certificate
 	// like the server-wide one. Empty uses security.callback_url
 	CallbackUrl string `toml:"callback_url"`
+	// LogoutPrompt is the prompt parameter sent to the identity provider for
+	// the first login after a sign-out in the same browser: "login",
+	// "select_account" or "none" (send nothing, the login may complete
+	// without a screen). Empty uses the default of the provider type
+	LogoutPrompt string `toml:"logout_prompt"`
 }
 
 // BuiltinAuthEntry is one [builtin_auth.<username>] entry of openrun.toml.
@@ -2294,6 +2299,10 @@ const (
 	// on the callback domain
 	LOGIN_COOKIE_PREFIX         = "openrun_login_"
 	LOGIN_BINDING_COOKIE_PREFIX = "openrun_cb_"
+	// LOGOUT_MARKER_COOKIE_PREFIX is followed by an id of the provider: the
+	// cookie a sign-out leaves on the app domain, so that the next login
+	// with that provider asks the identity provider for a screen
+	LOGOUT_MARKER_COOKIE_PREFIX = "openrun_signedout_"
 )
 
 const (

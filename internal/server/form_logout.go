@@ -38,8 +38,10 @@ import (
 // callers that want to target one provider.
 //
 // Note on SSO: clearing the local cookie ends the OpenRun session. It does not
-// perform IdP-side single logout (SAML SLO / OIDC end-session), so a subsequent
-// login may complete silently via the IdP's own session.
+// perform IdP-side single logout (SAML SLO / OIDC end-session), so the IdP's
+// own session stays open. For the OAuth providers the sign-out leaves a marker
+// cookie, and the next login asks the provider for a screen instead of
+// completing silently (logout_prompt.go).
 
 const formLogoutPath = types.INTERNAL_URL_PREFIX + "/logout"
 
@@ -92,7 +94,7 @@ func (s *FormLoginManager) signedInIdentities(r *http.Request) []string {
 	ids := make([]string, 0, 2)
 	seen := make(map[string]bool)
 	for _, c := range r.Cookies() {
-		if !isOpenRunCookieName(c.Name) {
+		if !isOpenRunCookieName(c.Name) || strings.HasPrefix(c.Name, types.LOGOUT_MARKER_COOKIE_PREFIX) {
 			continue
 		}
 		session, err := s.cookieStore.Get(r, c.Name)
@@ -112,23 +114,52 @@ func (s *FormLoginManager) signedInIdentities(r *http.Request) []string {
 // they logged in. Save with MaxAge<0 deletes the server-side KV row and clears
 // the browser cookie. If deleting the server-side row fails, the store does NOT
 // expire the browser cookie (the session stays valid on every replica), so such
-// failures are aggregated and returned: the caller must not report success
+// failures are aggregated and returned: the caller must not report success.
+// A cleared OAuth session leaves the sign-out marker of its provider
 func (s *FormLoginManager) clearSessionCookies(w http.ResponseWriter, r *http.Request) error {
 	var errs []error
 	for _, c := range r.Cookies() {
-		if !isOpenRunCookieName(c.Name) {
+		if !isOpenRunCookieName(c.Name) || strings.HasPrefix(c.Name, types.LOGOUT_MARKER_COOKIE_PREFIX) {
 			continue
 		}
 		session, _ := s.cookieStore.Get(r, c.Name)
 		if session == nil {
 			continue
 		}
+		// Read before the session is cleared
+		provider, isOAuth := oauthSessionProvider(c.Name, session)
 		session.Options.MaxAge = -1
 		if err := session.Save(r, w); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", c.Name, err))
+			continue
+		}
+		// The next login with this provider asks for a screen
+		// (logout_prompt.go). Set for each session as it is cleared: when
+		// clearing another session fails, the retry no longer has this
+		// session to tell the provider from
+		if isOAuth {
+			setLogoutMarker(w, provider, s.sessionHttpsOnly)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// oauthSessionProvider returns the provider of an authenticated OAuth
+// session held in the named cookie: one a sign-out leaves a marker for. The
+// form login types and SAML have no prompt to ask for
+func oauthSessionProvider(cookieName string, session *sessions.Session) (string, bool) {
+	if !strings.HasSuffix(cookieName, "_"+types.OAUTH_SESSION_COOKIE) {
+		return "", false
+	}
+	if auth, _ := session.Values[AUTH_KEY].(bool); !auth {
+		return "", false
+	}
+	provider, ok := sessionValueString(session, PROVIDER_NAME_KEY)
+	// The session of a provider is in the cookie named after it
+	if !ok || usesFormLogin(provider) || cookieName != genCookieName(provider) {
+		return "", false
+	}
+	return provider, true
 }
 
 func (s *FormLoginManager) logoutPage(w http.ResponseWriter, r *http.Request) {

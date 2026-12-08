@@ -220,6 +220,10 @@ func (s *OAuthManager) buildProvider(providerName string, auth types.AuthConfig,
 		return nil, fmt.Errorf("ignore_email_verified_false is supported for oidc providers only, not for %s", providerName)
 	}
 
+	if err := validateLogoutPrompt(providerType, auth.DiscoveryUrl, auth.LogoutPrompt); err != nil {
+		return nil, fmt.Errorf("auth provider %s: %w", providerName, err)
+	}
+
 	var provider goth.Provider
 	switch providerType {
 	case "github":
@@ -371,6 +375,7 @@ func (s *OAuthManager) RegisterRoutes(csrfMiddleware *http.CrossOriginProtection
 			return
 		}
 		// Set user as unauthenticated in session
+		wasSignedIn, _ := session.Values[AUTH_KEY].(bool)
 		session.Values[AUTH_KEY] = false
 		session.Options.MaxAge = -1
 		if err := session.Save(r, w); err != nil {
@@ -378,6 +383,9 @@ func (s *OAuthManager) RegisterRoutes(csrfMiddleware *http.CrossOriginProtection
 			// fails the session is still valid, so do not report a clean logout.
 			http.Error(w, "error clearing session: "+err.Error(), http.StatusInternalServerError)
 			return
+		}
+		if wasSignedIn && s.logoutPrompt(providerName) != "" {
+			setLogoutMarker(w, providerName, s.config.Security.SessionHttpsOnly)
 		}
 		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 	})))
@@ -565,6 +573,14 @@ func (s *OAuthManager) beginLogin(w http.ResponseWriter, r *http.Request, provid
 	stateMap[NONCE_KEY] = nonce
 	stateMap[LOGIN_ID_KEY] = loginID
 	stateMap[PROVIDER_SESSION_KEY] = providerSession.Marshal()
+	// The first login after a sign-out in this browser asks the provider
+	// for a screen, see logout_prompt.go
+	signedOut := hasLogoutMarker(r, providerName)
+	if signedOut {
+		if prompt := s.logoutPrompt(providerName); prompt != "" {
+			stateMap[LOGIN_PROMPT_KEY] = prompt
+		}
+	}
 
 	// Store the state map in the database with the session id as the key
 	expireAt := time.Now().Add(preAuthStateMaxAge)
@@ -577,6 +593,12 @@ func (s *OAuthManager) beginLogin(w http.ResponseWriter, r *http.Request, provid
 	// The login cookie with the nonce (this is on the app domain, not the callback domain)
 	cookieName, _ := loginCookieName(loginID)
 	setPerLoginCookie(w, cookieName, nonce, oauthLoginCookiePath(providerName), s.config.Security.SessionHttpsOnly)
+	// The marker is used up by the login it starts, not by a completed one:
+	// if the provider refuses the prompt (it then shows an error page of its
+	// own and never returns here), the next login is a plain one
+	if signedOut {
+		clearLogoutMarker(w, providerName, s.config.Security.SessionHttpsOnly)
+	}
 
 	authUrl := fmt.Sprintf("%s%s/auth/%s/login?state=%s", s.getProviderCallback(providerName), types.INTERNAL_URL_PREFIX, providerName, state)
 
@@ -585,6 +607,17 @@ func (s *OAuthManager) beginLogin(w http.ResponseWriter, r *http.Request, provid
 	} else {
 		http.Redirect(w, r, authUrl, http.StatusFound)
 	}
+}
+
+// logoutPrompt returns the prompt parameter for the first login with the
+// provider after a sign-out, "" for none
+func (s *OAuthManager) logoutPrompt(providerName string) string {
+	providerConfig := s.getProviderConfig(providerName)
+	if providerConfig == nil {
+		return ""
+	}
+	providerType, _, _ := strings.Cut(providerName, PROVIDER_NAME_DELIMITER)
+	return logoutPromptFor(providerType, providerConfig.DiscoveryUrl, providerConfig.LogoutPrompt)
 }
 
 // pendingLoginState returns the pre-login entry (stored by beginLogin, not
@@ -635,6 +668,9 @@ func (s *OAuthManager) providerLogin(w http.ResponseWriter, r *http.Request) {
 		redirectUrl, _ := stateValueString(stateMap, REDIRECT_URL)
 		loginRetryPage(w, http.StatusBadRequest, loginStateUnknownMessage, retryLinkWithoutQuery(redirectUrl, s.redirectHostAllowed))
 		return
+	}
+	if prompt, ok := stateValueString(stateMap, LOGIN_PROMPT_KEY); ok {
+		authUrl = withLoginPrompt(authUrl, prompt)
 	}
 	setPerLoginCookie(w, bindingCookieName(state), bindingCookieValue(s.bindingKey, providerName, state),
 		oauthBindingCookiePath(providerName), s.config.Security.SessionHttpsOnly)
@@ -1117,6 +1153,5 @@ func (s *OAuthManager) redirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clearPerLoginCookie(w, loginCookie, oauthLoginCookiePath(providerName), s.config.Security.SessionHttpsOnly)
-
 	http.Redirect(w, r, redirectUrl, http.StatusFound)
 }
