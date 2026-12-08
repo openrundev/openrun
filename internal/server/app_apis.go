@@ -1493,7 +1493,8 @@ func (s *Server) reservedAuthDomainClash(domain string) (string, bool) {
 
 func isOpenRunCookieName(name string) bool {
 	if name == types.GOTHIC_SESSION_COOKIE ||
-		strings.HasPrefix(name, types.LOGIN_COOKIE_PREFIX) || strings.HasPrefix(name, types.LOGIN_BINDING_COOKIE_PREFIX) {
+		strings.HasPrefix(name, types.LOGIN_COOKIE_PREFIX) || strings.HasPrefix(name, types.LOGIN_BINDING_COOKIE_PREFIX) ||
+		strings.HasPrefix(name, types.LOGOUT_MARKER_COOKIE_PREFIX) {
 		return true
 	}
 	if !strings.Contains(name, types.OPENRUN_COOKIE_MARKER) {
@@ -1512,7 +1513,8 @@ func stripOpenRunCookieHeader(cookieHeader string) (string, bool) {
 		return "", false
 	}
 	if !strings.Contains(cookieHeader, types.OPENRUN_COOKIE_MARKER) && !strings.Contains(cookieHeader, types.GOTHIC_SESSION_COOKIE) &&
-		!strings.Contains(cookieHeader, types.LOGIN_COOKIE_PREFIX) && !strings.Contains(cookieHeader, types.LOGIN_BINDING_COOKIE_PREFIX) {
+		!strings.Contains(cookieHeader, types.LOGIN_COOKIE_PREFIX) && !strings.Contains(cookieHeader, types.LOGIN_BINDING_COOKIE_PREFIX) &&
+		!strings.Contains(cookieHeader, types.LOGOUT_MARKER_COOKIE_PREFIX) {
 		return cookieHeader, false
 	}
 
