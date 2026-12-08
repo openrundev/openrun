@@ -96,11 +96,14 @@ func TestSAMLManager_SignedAssertionReplayAndLogoutValidation(t *testing.T) {
 	if _, ok := db.store[foreign]; !ok {
 		t.Fatal("relay naming another namespace consumed its row")
 	}
+	if strings.Contains(foreignW.Body.String(), "<a ") {
+		t.Fatalf("relay naming another namespace got a link: %s", foreignW.Body.String())
+	}
 
 	var authenticatedCookies []*http.Cookie
 	for _, requestID := range []string{"_original_request", "_different_request"} {
 		stateID := types.SAML_SESSION_KV_PREFIX + requestID
-		state := map[string]any{AUTH_KEY: false, PROVIDER_NAME_KEY: provider, REQUEST_ID_KEY: requestID, REDIRECT_URL: "https://sp.example/app", NONCE_KEY: "browser-owned-nonce", LOGIN_ID_KEY: testLoginID}
+		state := map[string]any{AUTH_KEY: false, PROVIDER_NAME_KEY: provider, REQUEST_ID_KEY: requestID, REDIRECT_URL: "https://sp.example/app?token=secret", NONCE_KEY: "browser-owned-nonce", LOGIN_ID_KEY: testLoginID}
 		if err := db.StoreKV(context.Background(), stateID, state, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -127,6 +130,11 @@ func TestSAMLManager_SignedAssertionReplayAndLogoutValidation(t *testing.T) {
 		if requestID != "_original_request" {
 			if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "assertion InResponseTo mismatch") {
 				t.Fatalf("replayed assertion accepted: %d %s", w.Code, w.Body.String())
+			}
+			// The relay names a pending login: the page links back to its
+			// app, without the parameters of the original request
+			if !strings.Contains(w.Body.String(), `<a href="https://sp.example/app" rel="noreferrer">`) || strings.Contains(w.Body.String(), "secret") {
+				t.Fatalf("refused ACS post without the link back to the app: %s", w.Body.String())
 			}
 			state, err := db.FetchKV(context.Background(), stateID)
 			if err != nil {
@@ -169,8 +177,11 @@ func TestSAMLManager_SignedAssertionReplayAndLogoutValidation(t *testing.T) {
 		replay.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		w = httptest.NewRecorder()
 		mux.ServeHTTP(w, replay)
-		if w.Code == http.StatusFound {
-			t.Fatal("replayed ACS post with the consumed relay accepted")
+		// A post repeated from the history after its login completed: a
+		// page, not a server error (openrundev/openrun#123)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "this login has expired or was already completed") ||
+			strings.Contains(w.Body.String(), "<a ") {
+			t.Fatalf("replayed ACS post with the consumed relay: %d %s", w.Code, w.Body.String())
 		}
 		redirect := httptest.NewRequest("GET", location.String(), nil)
 		for _, cookie := range browserCookies {

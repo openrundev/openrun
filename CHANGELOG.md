@@ -9,6 +9,16 @@ This project uses a date based versioning system for tip releases.
 
 ### Fixed
 
+- A login step which cannot complete its login now answers with a page which links back to the application, where the application is known. Opening the link starts a new login. The link is not followed automatically, so a browser which blocks cookies cannot loop. Unless the browser is known to be the one which started the login, the link does not include the query string of the original request; this now also applies to the existing page shown when the login cookie is missing ([#123](https://github.com/openrundev/openrun/issues/123)).
+- OAuth/OIDC: a callback url which is reopened after its login completed or expired, a callback opened in a browser which did not start the login, an error returned by the identity provider (for example when the user denies access) and a failed token exchange. The first three are answered with a 400, a failed token exchange is still a 500.
+- SAML: an assertion which is posted again after its login completed or expired is answered with a 400 instead of a 500. An assertion which is refused keeps its status code and gets the same page.
+- Builtin and system login: a login state which cannot be completed shows the "sign-in request has expired" page in the cases which still returned a plain text error. The link back on that page no longer includes the query string of the original request, and is left out for a host the server does not serve.
+- The `failed to complete user auth`, `SAML assertion invalid` and `SAML response invalid` warnings now include the provider and the request id, so they can be matched to their access log entry.
+
+## [v1.2612.71] - 2026-12-07
+
+### Fixed
+
 - Several OAuth/OIDC or SAML logins for the same provider can now be in progress in one browser, for example in two tabs or after a browser restores its tabs. Before this, the second login replaced the pending state of the first and both failed with a 500 at the callback. Each login now has its own state and cookies. A login which is in progress while the server is upgraded has to be started again ([#122](https://github.com/openrundev/openrun/issues/122)).
 
 ## [v1.2612.70] - 2026-12-07

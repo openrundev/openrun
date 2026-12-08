@@ -719,12 +719,29 @@ func (s *FormLoginManager) loadState(r *http.Request, state string) (*loginState
 }
 
 // renderExpired writes the "sign-in request has expired" page. When the state
-// entry is known, the page links back to the app URL the login was started
-// from so the user can sign in again without finding the app themselves. Used
-// on both the auth domain (login page and submit) and the app domain (the
-// complete step); the strict security headers apply on both
+// entry is known, the page links back to the app the login was started from
+// so the user can sign in again without finding the app themselves. Used on
+// both the auth domain (login page and submit) and the app domain (the
+// complete step); the strict security headers apply on both.
+//
+// The link is the app URL without its query and fragment
+// (retryLinkWithoutQuery): the state is in the login page URL, so a caller
+// which presents it is not known to be the browser that started the login,
+// and does not get the parameters of the original request. There is no link
+// to a host this server does not serve
 func (s *FormLoginManager) renderExpired(w http.ResponseWriter, st *loginState) {
-	s.render(w, "", "", "", st.backURL())
+	s.render(w, "", "", "", retryLinkWithoutQuery(st.backURL(), s.redirectHostAllowed))
+}
+
+// renderExpiredOwner is renderExpired for the browser which started the
+// login: the complete step, once the nonce cookie matched the state entry.
+// It links to the full app URL
+func (s *FormLoginManager) renderExpiredOwner(w http.ResponseWriter, st *loginState) {
+	backURL := st.backURL()
+	if parsed, err := url.Parse(backURL); err != nil || !completionRedirectAllowed(parsed, s.redirectHostAllowed) {
+		backURL = ""
+	}
+	s.render(w, "", "", "", backURL)
 }
 
 func (s *FormLoginManager) loginPage(w http.ResponseWriter, r *http.Request) {
@@ -793,12 +810,14 @@ func (s *FormLoginManager) loginSubmit(w http.ResponseWriter, r *http.Request) {
 
 	redirectUrl, ok := stateValueString(stateMap, REDIRECT_URL)
 	if !ok {
-		http.Error(w, "error matching session state", http.StatusBadRequest)
+		s.renderExpired(w, st)
 		return
 	}
 	redirectParsed, err := url.Parse(redirectUrl)
 	if err != nil || !completionRedirectAllowed(redirectParsed, s.redirectHostAllowed) {
-		http.Error(w, "error matching session state", http.StatusBadRequest)
+		// renderExpired leaves the link out: the url is not one this server serves
+		s.Warn().Str("redirect", redirectUrl).Msg("login redirect names a host this server does not serve")
+		s.renderExpired(w, st)
 		return
 	}
 
@@ -896,17 +915,17 @@ func (s *FormLoginManager) complete(w http.ResponseWriter, r *http.Request) {
 
 	redirectUrl, ok := stateValueString(stateMap, REDIRECT_URL)
 	if !ok {
-		http.Error(w, "error matching session state", http.StatusBadRequest)
+		s.renderExpiredOwner(w, st) // a malformed completion entry
 		return
 	}
 	username, ok := stateValueString(stateMap, USER_KEY)
 	if !ok {
-		http.Error(w, "error matching session state", http.StatusBadRequest)
+		s.renderExpiredOwner(w, st) // a malformed completion entry
 		return
 	}
 	credFp, ok := stateValueString(stateMap, CRED_FP_KEY)
 	if !ok {
-		http.Error(w, "error matching session state", http.StatusBadRequest)
+		s.renderExpiredOwner(w, st) // a malformed completion entry
 		return
 	}
 
@@ -919,7 +938,7 @@ func (s *FormLoginManager) complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !consumed {
-		s.renderExpired(w, st)
+		s.renderExpiredOwner(w, st)
 		return
 	}
 	s.storeTombstone(r.Context(), sessionId, authType, redirectUrl)

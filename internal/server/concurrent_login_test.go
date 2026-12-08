@@ -432,13 +432,16 @@ func TestSAMLConcurrentLoginsAllComplete(t *testing.T) {
 }
 
 // The page of a refused redirect sends no referrer, cannot be framed, and
-// links only to an absolute http(s) url
+// links only to an absolute http(s) url on a served host, without the query
+// of the original request
 func TestLoginCookieMissingPage(t *testing.T) {
 	for _, tc := range []struct {
 		name, redirect, link string
 	}{
-		{"app url", "https://app.example.com/a?x=1&y=2", `<a href="https://app.example.com/a?x=1&amp;y=2" rel="noreferrer">`},
-		{"markup in the url", `https://app.example.com/"><script>alert(1)</script>`, `<a href="https://app.example.com/&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;" rel="noreferrer">`},
+		{"app url, query dropped", "https://app.example.com/a?x=1&y=2#frag", `<a href="https://app.example.com/a" rel="noreferrer">`},
+		{"encoded path kept", "https://app.example.com/a%2Fb?x=1", `<a href="https://app.example.com/a%2Fb" rel="noreferrer">`},
+		{"markup in the url", `https://app.example.com/"><script>alert(1)</script>`, `<a href="https://app.example.com/%22%3E%3Cscript%3Ealert%281%29%3C/script%3E" rel="noreferrer">`},
+		{"host not served", "https://other.example.com/a", ""},
 		{"script url", "javascript:alert(1)", ""},
 		{"data url", "data:text/html,<script>alert(1)</script>", ""},
 		{"relative url", "/a", ""},
@@ -447,7 +450,7 @@ func TestLoginCookieMissingPage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			loginCookieMissing(w, tc.redirect)
+			loginCookieMissing(w, tc.redirect, func(host string) bool { return host == "app.example.com" })
 			testutil.AssertEqualsInt(t, "status", http.StatusBadRequest, w.Code)
 			for header, want := range map[string]string{
 				"Referrer-Policy":         "no-referrer",

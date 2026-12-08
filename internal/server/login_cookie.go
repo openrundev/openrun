@@ -165,26 +165,74 @@ func checkLoginCookie(r *http.Request, stateMap map[string]any) (string, bool) {
 // starts a new login; it is not followed automatically, so a browser which
 // keeps losing the cookie cannot loop.
 //
+// The link is the app url without its query (retryLinkWithoutQuery). The
+// completion token goes to whoever completed the provider step for the
+// state, which is not always the browser that started the login: someone
+// holding a pending state of another browser can complete it with an account
+// of their own. Without the login cookie the caller does not get the
+// parameters of the original request.
+//
 // The completion token in this page's url is still valid (a refused redirect
 // consumes nothing), so the page sends no referrer: following the link must
-// not hand the token to the app in a Referer header. The link is left out
-// unless the url is an absolute http(s) one (the callback checked it before
-// issuing the token, it is re-checked where it is rendered)
-func loginCookieMissing(w http.ResponseWriter, redirectUrl string) {
+// not hand the token to the app in a Referer header
+func loginCookieMissing(w http.ResponseWriter, redirectUrl string, hostAllowed func(string) bool) {
+	loginRetryPage(w, http.StatusBadRequest, loginStateOtherBrowserMessage, retryLinkWithoutQuery(redirectUrl, hostAllowed))
+}
+
+// loginRetryPage writes the response of a login step which cannot complete
+// its login: a short page with the reason and, when redirectUrl is an
+// absolute http(s) url, a link to it. The url is the page the login was
+// started for, opening it starts a new login. The link is not followed
+// automatically, so a browser which keeps failing the same way (cookies
+// blocked, a provider which keeps returning an error) cannot loop.
+//
+// The url of the failed step can hold a token which is still valid, so the
+// page sends no referrer: following the link must not hand the token to the
+// app in a Referer header
+func loginRetryPage(w http.ResponseWriter, status int, message, redirectUrl string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusBadRequest)
+	w.WriteHeader(status)
 	link := ""
 	if parsed, err := url.Parse(redirectUrl); err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != "" {
 		link = `<p><a href="` + html.EscapeString(redirectUrl) + `" rel="noreferrer">Start the login again</a></p>`
 	}
 	fmt.Fprint(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Login not completed</title></head><body>`+ //nolint:errcheck
-		`<p>error matching session state: this login was started in another browser or has expired.</p>`+
+		`<p>`+html.EscapeString(message)+`</p>`+
 		link+`</body></html>`)
+}
+
+// Messages of the callback's retry pages. The ones for a state mismatch keep
+// the text of the plain response they replace
+const (
+	loginStateUnknownMessage = "error matching session state: this login has expired or was already completed. " +
+		"Open the application again to start a new login."
+	loginStateOtherBrowserMessage = "error matching session state: this login was started in another browser or has expired."
+	loginAlreadyCompletedMessage  = "error matching session state, login already completed"
+	loginProviderDeniedMessage    = "The identity provider did not complete the login."
+	loginProviderFailedMessage    = "login with the identity provider failed"
+)
+
+// retryLinkWithoutQuery returns the page a login was started for without its
+// query, fragment and user information, "" if it is not a url this server
+// may link to. It is the link shown to a caller which presented a pending
+// state on the callback domain, which may not be the browser that started
+// the login: it gets the way back to the app, not the parameters of the
+// original request. The path is kept as it was written (an encoded slash
+// stays encoded, it can name another resource of the app)
+func retryLinkWithoutQuery(redirectUrl string, hostAllowed func(string) bool) string {
+	parsed, err := url.Parse(redirectUrl)
+	if err != nil || !completionRedirectAllowed(parsed, hostAllowed) {
+		return ""
+	}
+	parsed.User = nil
+	parsed.RawQuery, parsed.ForceQuery = "", false
+	parsed.Fragment, parsed.RawFragment = "", ""
+	return parsed.String()
 }
 
 // kvSessionKey is the keystore key of a KVSessionStore session row
