@@ -6,6 +6,19 @@ release are in CHANGELOG.md.
 
 ## [Unreleased]
 
+### Added
+
+- The first OAuth/OIDC login after a sign-out now asks the identity provider to show a screen. Before this, the provider's own session was still open, so opening the app again signed the user back in silently and the sign-out appeared to do nothing. A sign-out is remembered in a cookie on the app host, and the next login with that provider sends a `prompt` parameter: `select_account` for `google`, `github` and an `oidc` entry with Google's discovery URL, `login` for the other `oidc` entries, `okta`, `auth0`, `azuread` and `microsoftonline`. The other provider types send nothing. This applies to one login, later logins are silent again. The new `logout_prompt` option on an auth entry selects `login` or `select_account`, and `none` keeps the previous behavior. An `oidc` entry for a provider which does not accept `prompt=login` has to set the option, otherwise the provider shows an error page on the first login after a sign-out. This does not end the session at the provider ([#125](https://github.com/openrundev/openrun/issues/125)).
+
+### Fixed
+
+- A login step which cannot complete its login now answers with a page which links back to the application, where the application is known. Opening the link starts a new login. The link is not followed automatically, so a browser which blocks cookies cannot loop. Unless the browser is known to be the one which started the login, the link does not include the query string of the original request; this now also applies to the existing page shown when the login cookie is missing ([#123](https://github.com/openrundev/openrun/issues/123)).
+- OAuth/OIDC: a callback url which is reopened after its login completed or expired, a callback opened in a browser which did not start the login, an error returned by the identity provider (for example when the user denies access) and a failed token exchange. The first three are answered with a 400, a failed token exchange is still a 500.
+- SAML: an assertion which is posted again after its login completed or expired is answered with a 400 instead of a 500. An assertion which is refused keeps its status code and gets the same page.
+- Builtin and system login: a login state which cannot be completed shows the "sign-in request has expired" page in the cases which still returned a plain text error. The link back on that page no longer includes the query string of the original request, and is left out for a host the server does not serve.
+- The `failed to complete user auth`, `SAML assertion invalid` and `SAML response invalid` warnings now include the provider and the request id, so they can be matched to their access log entry.
+
+
 ## [v1.1.6] - 2026-12-07
 
 ### Fixed
