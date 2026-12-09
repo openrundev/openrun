@@ -697,6 +697,33 @@ func (a *App) SidecarContainerNames() []container.ContainerName {
 	return a.containerHandler.SidecarContainerNames()
 }
 
+// ContainerStatus returns the name, state and proxy address (host:port) of
+// the app's container, as of the last initialize or reload. ok is false for
+// an app without a container, or one whose container has not been started
+func (a *App) ContainerStatus() (name container.ContainerName, state ContainerState, address string, ok bool) {
+	a.initMutex.Lock()
+	defer a.initMutex.Unlock()
+	if a.containerHandler == nil {
+		return "", "", "", false
+	}
+	name, state, address = a.containerHandler.Status()
+	return name, state, address, name != ""
+}
+
+// ContainerLiveRunning reports whether the app's container is running now,
+// as the container manager sees it, and whether a stop-first deploy of the
+// app is in progress, in which case running is not to be relied on (see
+// ContainerHandler.LiveRunning). An app without a container is running
+func (a *App) ContainerLiveRunning(ctx context.Context) (running, swapping bool, err error) {
+	a.initMutex.Lock()
+	handler := a.containerHandler
+	a.initMutex.Unlock()
+	if handler == nil {
+		return true, false, nil
+	}
+	return handler.LiveRunning(ctx)
+}
+
 func (a *App) updateActiveContainerNameLocked() {
 	a.activeContainerName = ""
 	if a.containerHandler == nil {

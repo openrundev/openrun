@@ -1815,6 +1815,42 @@ func (h *ContainerHandler) ActiveContainerName() (container.ContainerName, bool)
 	return h.activeContainerName, true
 }
 
+// Status returns the active container's name, the state this handler tracks
+// for it and the host:port app requests are proxied to. The name is empty
+// when the handler has not started or reused a container
+func (h *ContainerHandler) Status() (container.ContainerName, ContainerState, string) {
+	h.stateLock.RLock()
+	defer h.stateLock.RUnlock()
+	return h.activeContainerName, h.currentState, h.hostNamePort
+}
+
+// LiveRunning asks the container manager whether the active container is
+// running now. The handler's own state is what it last saw: a container which
+// exited or was stopped outside OpenRun stays "running" there until the
+// background status check notices. running is true when there is no
+// container to check (none started by this handler).
+//
+// swapping reports a stop-first deploy of the app in progress. The deploy
+// owns the container and has it stopped on purpose, so running says nothing
+// then: the caller has to wait for the deploy and check the app it leaves.
+// The swap state is read after the container state, so a deploy which began
+// while the container was looked at is reported
+func (h *ContainerHandler) LiveRunning(ctx context.Context) (running, swapping bool, err error) {
+	h.stateLock.RLock()
+	containerName := h.activeContainerName
+	h.stateLock.RUnlock()
+	running = true
+	if containerName != "" {
+		var hostNamePort string
+		hostNamePort, running, err = h.manager.GetContainerState(ctx, containerName, "")
+		if err != nil {
+			return false, h.swapInProgress(), fmt.Errorf("error getting container state: %w", err)
+		}
+		running = running && hostNamePort != ""
+	}
+	return running, h.swapInProgress(), nil
+}
+
 // BuildPlan captures the state needed to build an app image after the DB
 // transaction backing the app's source FS has been closed. PrepareBuild does
 // all source reads (image identity hash and temp source dir extraction);

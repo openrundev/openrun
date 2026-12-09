@@ -103,6 +103,7 @@ Each declaration property has a CLI counterpart. Changes made this way are stage
 | Create an app | `openrun app create --approve --spec container github.com/myorg/todo /todo` |
 | Pick up new source | `openrun app reload /todo` |
 | Promote | `openrun app promote /todo` |
+| Start an idle app | `openrun app start /todo` |
 | Change auth | `openrun app update auth oidc_okta /todo` |
 | Change a param | `openrun param update PORT 9000 /todo` |
 | Attach bindings | `openrun app update bindings /todo-data/base /todo` |

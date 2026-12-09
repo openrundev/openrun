@@ -2462,3 +2462,53 @@ func TestCanonicalBindSourceResolvesSymlink(t *testing.T) {
 		t.Fatalf("relative path changed to %s", got)
 	}
 }
+
+// LiveRunning asks the manager: the handler's own state is what it last
+// saw. A stop-first deploy in progress is reported, not taken as running
+func TestLiveRunning(t *testing.T) {
+	t.Parallel()
+	manager := &healthTestManager{hostNamePort: "127.0.0.1:49152"}
+	gate := &liveRunningTestGate{}
+	h := &ContainerHandler{
+		Logger:  types.NewLogger(&types.LogConfig{Level: "WARN"}),
+		manager: manager,
+		app:     &App{deploySwapGate: gate, AppEntry: &types.AppEntry{Path: "/test"}},
+	}
+	check := func(msg string, wantRunning, wantSwapping bool) {
+		t.Helper()
+		running, swapping, err := h.LiveRunning(context.Background())
+		if err != nil || running != wantRunning || swapping != wantSwapping {
+			t.Fatalf("%s: running %v, swapping %v, err %v", msg, running, swapping, err)
+		}
+	}
+	check("no container started by this handler", true, false)
+
+	h.activeContainerName = "clc-app_prd_test-abc"
+	h.currentState = ContainerStateRunning
+	check("stopped outside the handler", false, false)
+	manager.running = true
+	check("running", true, false)
+
+	gate.swapping = true
+	check("running, deploy began", true, true)
+	manager.running = false
+	check("stopped by the deploy", false, true)
+}
+
+// liveRunningTestGate is a swap gate which only reports its state
+type liveRunningTestGate struct {
+	swapping bool
+}
+
+func (g *liveRunningTestGate) BeginSwap(context.Context, types.AppPathDomain, any, time.Duration, bool) error {
+	return nil
+}
+func (g *liveRunningTestGate) EndSwap(types.AppPathDomain) {}
+func (g *liveRunningTestGate) SwapState(types.AppPathDomain) (bool, uint64) {
+	return g.swapping, 0
+}
+func (g *liveRunningTestGate) WithoutSwap(_ types.AppPathDomain, _ uint64, fn func()) bool {
+	fn()
+	return true
+}
+func (g *liveRunningTestGate) PreviousVersionStopped(types.AppPathDomain) {}

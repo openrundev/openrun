@@ -33,6 +33,7 @@ const (
 	API_APPROVE_APPS         API_NAME = "approve_apps"
 	API_RELOAD_APPS          API_NAME = "reload_apps"
 	API_PROMOTE_APPS         API_NAME = "promote_apps"
+	API_START_APP            API_NAME = "start_app"
 	API_CREATE_PREVIEW       API_NAME = "create_preview"
 	API_UPDATE_SETTINGS      API_NAME = "update_settings"
 	API_UPDATE_METADATA      API_NAME = "update_metadata"
@@ -215,6 +216,9 @@ func init() {
 		API_PROMOTE_APPS: {Description: "Promote staging to prod for the apps matching a path glob",
 			Scope: types.PermissionPromote, Destructive: true,
 			Method: http.MethodPost, Path: "/promote", ApiFunc: (*Handler).promoteApps, RunVersionCleanup: true},
+		API_START_APP: {MCPExcluded: "for scripts which call an app outside its url; an MCP caller starts an app by using it (run_action)",
+			Scope:  types.PermissionAccess,
+			Method: http.MethodPost, Path: "/app/start", ApiFunc: (*Handler).startApp},
 		API_CREATE_PREVIEW: {Description: "Create a preview app for a git commit",
 			Scope:  types.PermissionPreview,
 			Method: http.MethodPost, Path: "/preview", ApiFunc: (*Handler).previewApp},

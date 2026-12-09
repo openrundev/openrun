@@ -51,6 +51,34 @@ tests:
   idleauth0100: # the container was started
     command: bash -c 'c=${OPENRUN_CONTAINER_COMMAND}; $c inspect --format "{{.Id}} {{.State.StartedAt}}" $($c ps -aq --filter "label=dev.openrun.app.path=/idleauth") | sort > idleauth_state_now.txt; cmp -s idleauth_state.txt idleauth_state_now.txt && s=unchanged || s=started; echo "container=$s"'
     stdout: "container=started"
+  # app start starts the container of an idle app for the admin, without a
+  # request to the app (issue #126)
+  idleauth0102: # idle stops the container again; record its id and start time
+    command: bash -c 'c=${OPENRUN_CONTAINER_COMMAND}; n=$($c ps -q --filter "label=dev.openrun.app.path=/idleauth" | wc -l | tr -d " "); ids=$($c ps -aq --filter "label=dev.openrun.app.path=/idleauth"); if [ "$n" = 0 ] && [ -n "$ids" ]; then $c inspect --format "{{.Id}} {{.State.StartedAt}}" $ids | sort > idleauth_state.txt; fi; echo "running=$n recorded=$(wc -l < idleauth_state.txt | tr -d " ")"'
+    stdout: "running=0 recorded=1"
+    config:
+      retries: 30
+      interval: 2s
+  idleauth0104: # app start returns once the container is running
+    command: ../openrun app start /idleauth
+    stdout: "is running at"
+  idleauth0106: # the container was started and is running
+    command: bash -c 'c=${OPENRUN_CONTAINER_COMMAND}; n=$($c ps -q --filter "label=dev.openrun.app.path=/idleauth" | wc -l | tr -d " "); $c inspect --format "{{.Id}} {{.State.StartedAt}}" $($c ps -aq --filter "label=dev.openrun.app.path=/idleauth") | sort > idleauth_state_now.txt; cmp -s idleauth_state.txt idleauth_state_now.txt && s=unchanged || s=started; echo "running=$n container=$s"'
+    stdout: "running=1 container=started"
+  idleauth0108: # a running app is left as it is, the status is available as json
+    command: ../openrun app start --format json /idleauth
+    stdout: '"state": "running"'
+  # A container stopped outside OpenRun is still running as far as the loaded
+  # app knows, until the status check notices: app start checks the container
+  idleauth0109a: # stop the container directly
+    command: bash -c 'c=${OPENRUN_CONTAINER_COMMAND}; $c stop $($c ps -q --filter "label=dev.openrun.app.path=/idleauth") > /dev/null; echo "running=$($c ps -q --filter "label=dev.openrun.app.path=/idleauth" | wc -l | tr -d " ")"'
+    stdout: "running=0"
+  idleauth0109b: # app start starts it again
+    command: ../openrun app start /idleauth
+    stdout: "is running at"
+  idleauth0109c: # the container is running
+    command: bash -c 'c=${OPENRUN_CONTAINER_COMMAND}; echo "running=$($c ps -q --filter "label=dev.openrun.app.path=/idleauth" | wc -l | tr -d " ")"'
+    stdout: "running=1"
   idleauth0110: # delete the app
     command: ../openrun app delete /idleauth
 

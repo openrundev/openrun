@@ -294,6 +294,23 @@ type AppPromoteResponse struct {
 	PromoteResults []AppPathDomain `json:"promote_results"`
 }
 
+// AppStartResponse is the result of start_app: the app instance which was
+// initialized, with its container when it has one
+type AppStartResponse struct {
+	AppPath   string                  `json:"app_path"`
+	Id        AppId                   `json:"id"`
+	Version   int                     `json:"version"`
+	Container *AppStartContainerState `json:"container,omitempty"`
+}
+
+// AppStartContainerState is the container of a started app. Address is the
+// host:port the server proxies app requests to
+type AppStartContainerState struct {
+	Name    string `json:"name"`
+	State   string `json:"state"`
+	Address string `json:"address"`
+}
+
 type AppUpdateSettingsResponse struct {
 	DryRun        bool            `json:"dry_run"`
 	UpdateResults []AppPathDomain `json:"update_results"`

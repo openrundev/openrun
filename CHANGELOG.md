@@ -7,6 +7,10 @@ This project uses a date based versioning system for tip releases.
 
 ## [Unreleased]
 
+### Added
+
+- `openrun app start <appPath>` starts an app which is not running, such as one stopped by the idle shutdown. It returns once the app is ready: for a container app, the container is running and has passed its health check. It fails with the reason otherwise. An app which is already running is left as it is. A container which exited or was stopped outside OpenRun is started again. `--stage` starts the staging instance. `--timeout` sets the seconds to wait, up to 170. When the wait times out, the app keeps starting on the server and the command can be run again to wait for it. `--format json` prints the app version and the container name, state and address. The caller needs `app:access` on the app, the same permission a request to the app needs. This gives admin scripts a way to start an app behind a login, which an unauthenticated request no longer does since v1.2612.70. The API is `POST /_openrun/app/start` (operation `start_app`) ([#126](https://github.com/openrundev/openrun/issues/126)).
+
 ## [v1.2612.81] - 2026-12-08
 
 ### Added

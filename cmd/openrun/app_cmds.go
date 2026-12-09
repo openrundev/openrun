@@ -40,6 +40,7 @@ func initAppCommand(commonFlags []cli.Flag, clientConfig *types.ClientConfig) *c
 			appApproveCommand(commonFlags, clientConfig),
 			appReloadCommand(commonFlags, clientConfig),
 			appPromoteCommand(commonFlags, clientConfig),
+			appStartCommand(commonFlags, clientConfig),
 			appUpdateSettingsCommand(commonFlags, clientConfig),
 			appUpdateMetadataCommand(commonFlags, clientConfig),
 		},
@@ -798,6 +799,72 @@ Examples:
 			return nil
 		},
 	}
+}
+
+func appStartCommand(commonFlags []cli.Flag, clientConfig *types.ClientConfig) *cli.Command {
+	flags := make([]cli.Flag, 0, len(commonFlags)+3)
+	flags = append(flags, commonFlags...)
+	flags = append(flags, newBoolFlag("stage", "", "Start the staging instance of the app", false))
+	flags = append(flags, newIntFlag("timeout", "t", "Seconds to wait for the app to start. The default 0 waits as long as the server allows (170 seconds)", 0))
+	flags = append(flags, newFormatFlag())
+
+	return &cli.Command{
+		Name:      "start",
+		Usage:     "Start an app which is not running, such as one stopped by the idle shutdown",
+		Flags:     flags,
+		ArgsUsage: "<appPath>",
+		UsageText: `args: <appPath>
+
+<appPath> is a required argument: the path of one app, like /myapp or example.com:/myapp. Glob patterns are not supported.
+
+The command returns once the app is ready: for a container app, the container is running and has passed its health check.
+An app which is already running is left as it is. If the app does not start within the timeout, the command fails and the
+app keeps starting on the server. Run the command again to wait for it.
+
+Examples:
+  Start an app: openrun app start /myapp
+  Start the staging instance: openrun app start --stage /myapp
+  Wait up to 60 seconds, print the container details as JSON: openrun app start --timeout 60 --format json example.com:/myapp`,
+
+		Action: func(cCtx *cli.Context) error {
+			if cCtx.NArg() != 1 {
+				return fmt.Errorf("expected one argument: <appPath>")
+			}
+			if cCtx.Int("timeout") < 0 {
+				return fmt.Errorf("timeout cannot be negative")
+			}
+
+			client := newHttpClient(clientConfig)
+			defer client.CloseIdleConnections()
+			values := url.Values{}
+			values.Add("appPath", cCtx.Args().First())
+			values.Add("stage", strconv.FormatBool(cCtx.Bool("stage")))
+			values.Add("timeout", strconv.Itoa(cCtx.Int("timeout")))
+
+			var response types.AppStartResponse
+			if err := client.Post("/_openrun/app/start", values, nil, &response); err != nil {
+				return err
+			}
+			return printAppStart(cCtx, &response, cmp.Or(cCtx.String("format"), clientConfig.Client.DefaultFormat))
+		},
+	}
+}
+
+func printAppStart(cCtx *cli.Context, response *types.AppStartResponse, format string) error {
+	if isTemplateFormat(format) {
+		return printTemplate(cCtx, format, []*types.AppStartResponse{response})
+	}
+	if format == FORMAT_JSON || format == FORMAT_JSONL || format == FORMAT_JSONL_PRETTY {
+		enc := newJSONEncoder(cCtx.App.Writer, format != FORMAT_JSONL)
+		return json.MarshalEncode(enc, response, deterministicJSON)
+	}
+	if response.Container == nil {
+		printStdout(cCtx, "App %s started, version %d (no container).\n", response.AppPath, response.Version)
+		return nil
+	}
+	printStdout(cCtx, "App %s started, version %d: container %s is %s at %s.\n", response.AppPath, response.Version,
+		response.Container.Name, response.Container.State, response.Container.Address)
+	return nil
 }
 
 // mcpFlagValue backs --mcp: a bool-shaped flag (bare --mcp works, no value

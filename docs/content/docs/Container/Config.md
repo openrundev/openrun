@@ -78,9 +78,46 @@ If an app does not receive any REST API request for 180 seconds and the total da
 
 - **Data transfer check:** for frameworks like Streamlit where WebSockets is used for communication between the UI and app, there will not be any REST API calls. The data transfer is used to determine whether the app is idle.
 - **Restart:** the next request to the app starts the container again. Only a request which passes authentication and authorization does this. A request which is rejected (for example with a 401 or 403 status) leaves the container stopped, so scanner traffic does not keep an app with auth enabled running. For dev apps, any request starts the container.
+- **Start from the CLI:** `openrun app start /myapp` starts the container without a request to the app. See [starting an app](#starting-an-app).
 - **Disable:** set `container.idle_shutdown_secs = 0`.
 - **Dev apps:** idle shutdown does not apply for dev apps by default, only for prod mode apps. Set `container.idle_shutdown_dev_apps = true` to enable it for them.
 - **Kubernetes:** replica minimums do not override idle shutdown; see [resources and autoscaling]({{< ref "docs/container/kubernetes/#resources-and-autoscaling" >}}).
+
+## Starting an app
+
+`openrun app start` starts an app which is not running, for example one stopped by the idle shutdown. It is meant for scripts which need the app running but do not send a request through its URL, such as admin automation for an app behind a login.
+
+```shell
+openrun app start /myapp
+openrun app start --stage /myapp
+openrun app start --timeout 60 --format json example.com:/myapp
+```
+
+- **Ready on return:** the command returns once the container is running and has passed its health check. If the start fails, the command fails with the reason. An app which is already running is left as it is.
+- **Container check:** the command checks with the container runtime that the container is running. A container which exited or was stopped outside OpenRun is started again.
+- **One app:** the argument is the path of one app. Glob patterns are not supported. `--stage` starts the staging instance.
+- **Timeout:** `--timeout` is the number of seconds to wait. The default and the maximum is 170 seconds. If the app is not ready in time, the command fails and the app keeps starting on the server. Run the command again to wait for it.
+- **Deploys:** a stop-first deploy of the app which is in progress is waited for, as for a request to the app.
+- **Permission:** the caller needs `app:access` on the app and has to match the login of the app, as for [running an action]({{< ref "actions/#who-the-action-runs-as" >}}). The admin user on the unix socket can start any app.
+- **Idle shutdown:** the start counts as activity. Requests which do not go through OpenRun, such as a call to the container port from the host, do not. The container is stopped again after `container.idle_shutdown_secs` without a request through OpenRun.
+- **Output:** `--format json` prints the app and its container. Apps without a container have no `container` entry.
+
+```json
+{
+  "app_path": "/myapp",
+  "id": "app_prd_2zxxk3dyuk5c1zbx2m2qy1i5zjm",
+  "version": 3,
+  "container": {
+    "name": "clc-app_prd_2zxxk3dyuk5c1zbx2m2qy1i5zjm-0e3b7c",
+    "state": "running",
+    "address": "127.0.0.1:55012"
+  }
+}
+```
+
+`address` is the host and port OpenRun proxies app requests to. A Go template works too: `--format '{{.container.address}}'` prints only the address.
+
+The API is `POST /_openrun/app/start` with the query parameters `appPath`, `stage` and `timeout`.
 
 ## Deploy strategy
 
