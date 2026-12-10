@@ -176,6 +176,11 @@ func NewContainerHandler(logger *types.Logger, app *App, containerFile string,
 	}
 	containerManager = container.WrapContainerManager(containerManager, containerManagerKind)
 
+	buildDir, err = CleanBuildDir(buildDir)
+	if err != nil {
+		return nil, err
+	}
+
 	image := ""
 	volumes := []string{}
 	var cfParsed *parser.Result
@@ -186,7 +191,13 @@ func NewContainerHandler(logger *types.Logger, app *App, containerFile string,
 			return nil, err
 		}
 	} else {
-		// Using a container file
+		// Using a container file. The normalized path is stored so that the
+		// file validated here is the same one the build command opens (a
+		// backslash is a valid filename character on Unix)
+		containerFile, err = system.CleanRelativePath(containerFile)
+		if err != nil {
+			return nil, fmt.Errorf("invalid container file path: %w", err)
+		}
 		data, err := sourceFS.ReadFile(containerFile)
 		if err != nil {
 			return nil, fmt.Errorf("error reading container file %s : %w", containerFile, err)
@@ -1038,6 +1049,117 @@ func canonicalBindSource(src string) string {
 	return resolved
 }
 
+// CleanBuildDir validates the build_dir config value and returns it as a local
+// path relative to the app source root. An empty value, "." and "/" all mean
+// the source root and are returned as "". A leading slash is accepted (the
+// source root is the root for build_dir), path traversal is not
+func CleanBuildDir(buildDir string) (string, error) {
+	if strings.ContainsRune(buildDir, 0) {
+		return "", fmt.Errorf("invalid build_dir: path cannot contain NUL bytes")
+	}
+	trimmed := strings.TrimLeft(strings.ReplaceAll(buildDir, "\\", "/"), "/")
+	if trimmed == "" {
+		return "", nil
+	}
+	// Checked before the "." shortcut below, so that values like "a/.." or
+	// "C:/.." are rejected instead of collapsing to the source root
+	if slices.Contains(strings.Split(trimmed, "/"), "..") {
+		return "", fmt.Errorf("invalid build_dir %q, it has to be a directory within the app source: path must not contain parent directory elements", buildDir)
+	}
+	if path.Clean(trimmed) == "." {
+		return "", nil
+	}
+	localPath, err := system.CleanRelativeLocalPath(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid build_dir %q, it has to be a directory within the app source: %w", buildDir, err)
+	}
+	return localPath, nil
+}
+
+// resolveBuildDir returns the image build context directory for the given
+// source root. Symlinks are resolved and the build context (and the container
+// file as seen from it) has to stay within the source root, so that a build
+// cannot read host files outside the app source
+func (h *ContainerHandler) resolveBuildDir(sourceRoot string) (string, error) {
+	relBuildDir, err := CleanBuildDir(h.buildDir)
+	if err != nil {
+		return "", err
+	}
+	if sourceRoot == "" {
+		return "", fmt.Errorf("source dir is not set, cannot resolve build_dir")
+	}
+	absRoot, err := filepath.Abs(sourceRoot)
+	if err != nil {
+		return "", fmt.Errorf("error resolving source dir %s: %w", sourceRoot, err)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return "", fmt.Errorf("error resolving source dir %s: %w", sourceRoot, err)
+	}
+	if relBuildDir == "" {
+		if err := h.checkContainerFileInSource(resolvedRoot, resolvedRoot); err != nil {
+			return "", err
+		}
+		return resolvedRoot, nil
+	}
+
+	resolvedBuildDir, err := filepath.EvalSymlinks(filepath.Join(resolvedRoot, relBuildDir))
+	if err != nil {
+		return "", fmt.Errorf("error resolving build_dir %s: %w", h.buildDir, err)
+	}
+	inside, err := system.PathWithinDir(resolvedRoot, resolvedBuildDir)
+	if err != nil {
+		return "", fmt.Errorf("error checking build_dir %s: %w", h.buildDir, err)
+	}
+	if !inside {
+		return "", fmt.Errorf("build_dir %s is not within the app source directory", h.buildDir)
+	}
+	info, err := os.Stat(resolvedBuildDir)
+	if err != nil {
+		return "", fmt.Errorf("error reading build_dir %s: %w", h.buildDir, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("build_dir %s is not a directory", h.buildDir)
+	}
+	if err := h.checkContainerFileInSource(resolvedRoot, resolvedBuildDir); err != nil {
+		return "", err
+	}
+	return resolvedBuildDir, nil
+}
+
+// checkContainerFileInSource verifies that the container file, which the build
+// command reads relative to the build dir, does not resolve to a file outside
+// the source root. A missing file is left for the build to report
+func (h *ContainerHandler) checkContainerFileInSource(resolvedRoot, resolvedBuildDir string) error {
+	if h.image != "" || h.containerFile == "" {
+		return nil
+	}
+	relFile, err := system.CleanRelativeLocalPath(h.containerFile)
+	if err != nil {
+		return fmt.Errorf("invalid container file %s: %w", h.containerFile, err)
+	}
+	if filepath.ToSlash(relFile) != h.containerFile {
+		// The build command is passed h.containerFile, the path checked here
+		// has to be the same one
+		return fmt.Errorf("invalid container file %s: path is not normalized", h.containerFile)
+	}
+	resolvedFile, err := filepath.EvalSymlinks(filepath.Join(resolvedBuildDir, relFile))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("error resolving container file %s: %w", h.containerFile, err)
+	}
+	inside, err := system.PathWithinDir(resolvedRoot, resolvedFile)
+	if err != nil {
+		return fmt.Errorf("error checking container file %s: %w", h.containerFile, err)
+	}
+	if !inside {
+		return fmt.Errorf("container file %s is not within the app source directory", h.containerFile)
+	}
+	return nil
+}
+
 func parseBindPaths(vol string) (string, string, bool) {
 	vol, readOnly := strings.CutSuffix(vol, ":ro")
 	p1, p2, ok := strings.Cut(vol, ":")
@@ -1215,7 +1337,10 @@ func (h *ContainerHandler) DevReload(ctx context.Context, dryRun bool) error {
 		if err != nil {
 			return err
 		}
-		buildDir := path.Join(h.app.SourceUrl, h.buildDir)
+		buildDir, err := h.resolveBuildDir(h.app.SourceUrl)
+		if err != nil {
+			return err
+		}
 		err = h.manager.BuildImage(ctx, h.GenImageName, buildDir, h.containerFile, h.cargs)
 		if err != nil {
 			return err
@@ -1357,7 +1482,10 @@ func (h *ContainerHandler) devReloadFast(ctx context.Context, devCM container.De
 			return fmt.Errorf("error checking image: %w", err)
 		}
 		if !imageExists {
-			buildDir := path.Join(h.app.SourceUrl, h.buildDir)
+			buildDir, err := h.resolveBuildDir(h.app.SourceUrl)
+			if err != nil {
+				return err
+			}
 			if err := devCM.BuildImageTarget(ctx, h.GenImageName, buildDir, h.containerFile, h.cargs, h.devSettings.Target); err != nil {
 				return err
 			}
@@ -1930,7 +2058,10 @@ func (h *ContainerHandler) ExecuteBuild(ctx context.Context, plan *BuildPlan) er
 		}
 	}()
 
-	buildDir := path.Join(plan.SourceDir, h.buildDir)
+	buildDir, err := h.resolveBuildDir(plan.SourceDir)
+	if err != nil {
+		return fmt.Errorf("error building image: %w", err)
+	}
 	if err := h.manager.BuildImage(ctx, plan.ImageName, buildDir, h.containerFile, h.cargs); err != nil {
 		return fmt.Errorf("error building image: %w", err)
 	}
@@ -2156,8 +2287,10 @@ func (h *ContainerHandler) ProdReload(ctx context.Context, dryRun bool, verify b
 		}
 
 		if !imageExists {
-			buildDir := path.Join(sourceDir, h.buildDir)
-			buildErr := h.manager.BuildImage(ctx, h.GenImageName, buildDir, h.containerFile, h.cargs)
+			buildDir, buildErr := h.resolveBuildDir(sourceDir)
+			if buildErr == nil {
+				buildErr = h.manager.BuildImage(ctx, h.GenImageName, buildDir, h.containerFile, h.cargs)
+			}
 
 			if buildErr != nil {
 				return fmt.Errorf("error building image: %w", buildErr)
@@ -2463,8 +2596,11 @@ func (h *ContainerHandler) prodReloadKubernetes(ctx context.Context, fullHash st
 			}
 		}
 		if !imageExists {
-			buildDir := path.Join(sourceDir, h.buildDir)
-			if err := h.manager.BuildImage(ctx, h.GenImageName, buildDir, h.containerFile, h.cargs); err != nil {
+			buildDir, err := h.resolveBuildDir(sourceDir)
+			if err == nil {
+				err = h.manager.BuildImage(ctx, h.GenImageName, buildDir, h.containerFile, h.cargs)
+			}
+			if err != nil {
 				if rmErr := os.RemoveAll(sourceDir); rmErr != nil {
 					h.Warn().Err(rmErr).Msgf("error removing temp source dir for app %s", h.app.Id)
 				}

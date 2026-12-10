@@ -300,6 +300,10 @@ func buildImageCommand(ctx context.Context, logger *types.Logger, config *types.
 	}
 	defer releaseLock()
 
+	containerFile, err = system.CleanRelativeLocalPath(containerFile)
+	if err != nil {
+		return fmt.Errorf("invalid container file path: %w", err)
+	}
 	logger.Debug().Msgf("Building image %s from %s with %s", imgName, containerFile, sourceUrl)
 	args := []string{containerCommand, "build", "-t", string(imgName), "-f", containerFile}
 	if buildTarget != "" {
