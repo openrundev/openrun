@@ -7,6 +7,18 @@ This project uses a date based versioning system for tip releases.
 
 ## [Unreleased]
 
+### Security
+
+- The `build_dir` value of `container.config` has to be a directory within the app source. Before this, a value like `../..` made a host directory outside the app source the image build context, so its files could be copied into the app image. `..` path elements are now rejected, and a `build_dir` or container file which resolves through a symlink to a location outside the app source fails the build.
+
+## [v1.2612.90] - 2026-12-09
+
+### Added
+
+- `openrun app start <appPath>` starts an app which is not running, such as one stopped by the idle shutdown. It returns once the app is ready: for a container app, the container is running and has passed its health check. It fails with the reason otherwise. An app which is already running is left as it is. A container which exited or was stopped outside OpenRun is started again. `--stage` starts the staging instance. `--timeout` sets the seconds to wait, up to 170. When the wait times out, the app keeps starting on the server and the command can be run again to wait for it. `--format json` prints the app version and the container name, state and address. The caller needs `app:access` on the app, the same permission a request to the app needs. This gives admin scripts a way to start an app behind a login, which an unauthenticated request no longer does since v1.2612.70. The API is `POST /_openrun/app/start` (operation `start_app`) ([#126](https://github.com/openrundev/openrun/issues/126)).
+
+## [v1.2612.81] - 2026-12-08
+
 ### Added
 
 - The first OAuth/OIDC login after a sign-out now asks the identity provider to show a screen. Before this, the provider's own session was still open, so opening the app again signed the user back in silently and the sign-out appeared to do nothing. A sign-out is remembered in a cookie on the app host, and the next login with that provider sends a `prompt` parameter: `select_account` for `google`, `github` and an `oidc` entry with Google's discovery URL, `login` for the other `oidc` entries, `okta`, `auth0`, `azuread` and `microsoftonline`. The other provider types send nothing. This applies to one login, later logins are silent again. The new `logout_prompt` option on an auth entry selects `login` or `select_account`, and `none` keeps the previous behavior. An `oidc` entry for a provider which does not accept `prompt=login` has to set the option, otherwise the provider shows an error page on the first login after a sign-out. This does not end the session at the provider ([#125](https://github.com/openrundev/openrun/issues/125)).
