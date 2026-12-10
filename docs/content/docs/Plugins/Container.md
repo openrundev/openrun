@@ -42,7 +42,7 @@ The `config` API supports the following parameters:
 | **scheme** | string | `http` | The url scheme |
 | **health** | string | `/` | The health check API |
 | **lifetime** | string | start a service when the app is initialized | The lifetime for the container. Set to `container.COMMAND` to allow running commands against the container using `container.run` without starting a service |
-| **build_dir** | string | `/` | The build directory for the build |
+| **build_dir** | string | `/` | The build context directory for the image build, relative to the app source root. It has to be a directory within the app source, `..` path elements are not allowed |
 | **volumes** | list of strings | | The [volumes]({{< ref "docs/container/overview/#volumes" >}}) to mount in the container. Supports named volumes (`myvolume:/data`), bind mounts (`./config.yaml:/app/config.yaml`) and generated secret mounts (`cl_secret:secret.tmpl:/app/secret.ini`) |
 | **cargs** | dict | | The container build arguments, `Containerfile` `ARG` values passed as `--build-arg` during the image build. Values set in the app metadata with `openrun app create --carg key=value` or `openrun app update carg key=value /myapp` override values set here |
 | **dev_settings** | dict | | Settings for the dev mode [fast reload]({{< ref "docs/container/devreload" >}}) flow. The allowed keys are `target`, `command`, `dir`, `reload`, `env_files`, `additional_mounts`, `port`, `dev_stage` and `disable`. These settings apply in dev mode only |

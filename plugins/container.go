@@ -198,6 +198,10 @@ func (c *containerModule) Config(ctx context.Context, call *sdk.Call) (any, erro
 	if cargs == nil {
 		cargs = map[string]any{}
 	}
+	buildDir, err := app.CleanBuildDir(buildDir)
+	if err != nil {
+		return nil, err
+	}
 	if devSettings == nil {
 		devSettings = map[string]any{}
 	} else {
