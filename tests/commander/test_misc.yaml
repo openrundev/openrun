@@ -125,6 +125,13 @@ tests:
   param0194:
     command: ../openrun param list /test_param1
     stdout: staged
+  param0195: # the value read from stdin, the value argument is left out
+    command: sh -c 'echo fromstdin | ../openrun param update --promote --value-file - abc /test_param1'
+  param0196:
+    command: ../openrun param list /test_param1
+    stdout: fromstdin
+  param0197: # a param value is not written to the access log
+    command: sh -c '../openrun param update --promote abc logsecretval /test_param1 && grep -q update_param logs/access.log && ! grep -q logsecretval logs/access.log'
 
   # Test account links: <plugin> <account> <appPathGlob>
   account0090:

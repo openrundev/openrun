@@ -54,7 +54,7 @@ func (s *Server) accessLogMiddleware(next http.Handler) http.Handler {
 		s.accessLogger.Log().
 			Str("method", r.Method).
 			Str("host", r.Host).
-			Str("url", r.RequestURI).
+			Str("url", system.RedactedRequestURI(r)).
 			Str("proto", r.Proto).
 			Str("remote", r.RemoteAddr).
 			Int("status", status).

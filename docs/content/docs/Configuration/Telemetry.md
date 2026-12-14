@@ -75,7 +75,7 @@ access_logging = true     # write one entry per HTTP request to $OPENRUN_HOME/lo
 litestream_log_level = "WARN" # level for litestream replication logs, independent of level
 ```
 
-The server log (`logs/openrun.json`) and the access log (`logs/access.log`) are JSON lines. Each access log entry has the `method`, `host`, `url`, `proto`, `remote` (client address), `status`, `bytes`, `duration`, `request_id`, `user_id` and `app_id` fields. The `request_id` matches the request id of the [audit events]({{< ref "docs/applications/audit" >}}) for that request; `user_id` and `app_id` are empty for unauthenticated and non-app requests.
+The server log (`logs/openrun.json`) and the access log (`logs/access.log`) are JSON lines. Each access log entry has the `method`, `host`, `url`, `proto`, `remote` (client address), `status`, `bytes`, `duration`, `request_id`, `user_id` and `app_id` fields. The `request_id` matches the request id of the [audit events]({{< ref "docs/applications/audit" >}}) for that request; `user_id` and `app_id` are empty for unauthenticated and non-app requests. The `url` has the query string of the request, with the value of the query parameters which commonly carry a credential replaced by `REDACTED`: `code`, `token`, `access_token`, `id_token`, `refresh_token`, `client_secret`, `password`, `passwd`, `secret`, `api_key`, `apikey`, `key`, `signature`, `sig`, `SAMLRequest`, `SAMLResponse` and `paramValue` (names are matched without regard to case). The same applies to the url in the server log.
 
 ## Grafana Dashboards
 
