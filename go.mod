@@ -3,7 +3,7 @@
 
 module github.com/openrundev/openrun
 
-go 1.27.4
+go 1.27.5
 
 require (
 	al.essio.dev/pkg/shellescape v1.5.1 // indirect
@@ -209,7 +209,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.34.7
 	github.com/aws/aws-sdk-go-v2/service/ssm v1.66.2
 	github.com/aws/smithy-go v1.27.3
-	github.com/beevik/etree v1.7.0
+	github.com/beevik/etree v1.8.1
 	github.com/benbjohnson/hashfs v0.2.2
 	github.com/benbjohnson/litestream v0.5.17
 	github.com/bmatcuk/doublestar/v4 v4.7.1
@@ -223,7 +223,7 @@ require (
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-git/go-git/v5 v5.19.2
-	github.com/go-jose/go-jose/v4 v4.1.4
+	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-rod/rod v0.116.2
 	github.com/go-sql-driver/mysql v1.10.0
 	github.com/go-viper/mapstructure/v2 v2.5.0

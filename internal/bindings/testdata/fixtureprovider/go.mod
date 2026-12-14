@@ -1,6 +1,6 @@
 module fixtureprovider
 
-go 1.27.4
+go 1.27.5
 
 require github.com/openrundev/openrun/pkg/binding v0.0.0
 
