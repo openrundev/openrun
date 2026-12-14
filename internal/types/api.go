@@ -307,6 +307,13 @@ type AppPreviewResponse struct {
 	ApproveResult ApproveResult `json:"approve_result"`
 }
 
+// UpdateParamRequest is the request body of the update param API. The value
+// is sent in the body, not the url, since a param can hold a secret
+type UpdateParamRequest struct {
+	ParamName  string `json:"param_name"`
+	ParamValue string `json:"param_value"` // "-" deletes the param
+}
+
 type AppLinkAccountResponse struct {
 	DryRun              bool            `json:"dry_run"`
 	StagedUpdateResults []AppPathDomain `json:"staged_update_results"`

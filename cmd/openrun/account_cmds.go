@@ -5,10 +5,13 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"maps"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/openrundev/openrun/internal/types"
 	"github.com/urfave/cli/v2"
@@ -152,11 +155,38 @@ func initParamCommand(commonFlags []cli.Flag, clientConfig *types.ClientConfig) 
 	}
 }
 
+const PARAM_VALUE_FILE_FLAG = "value-file"
+
+// readParamValue reads a param value from the file at path, or from stdin
+// when path is "-". One trailing newline (as added by echo or an editor) is
+// dropped. An empty value is an error: it would clear a value the caller
+// meant to set
+func readParamValue(path string, stdin io.Reader) (string, error) {
+	var data []byte
+	var err error
+	source := path
+	if path == "-" {
+		source = "stdin"
+		data, err = io.ReadAll(stdin)
+	} else {
+		data, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return "", fmt.Errorf("error reading param value from %s: %w", source, err)
+	}
+	value := strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
+	if value == "" {
+		return "", fmt.Errorf("param value read from %s is empty", source)
+	}
+	return value, nil
+}
+
 func updateParamsCommand(commonFlags []cli.Flag, clientConfig *types.ClientConfig) *cli.Command {
-	flags := make([]cli.Flag, 0, len(commonFlags)+2)
+	flags := make([]cli.Flag, 0, len(commonFlags)+3)
 	flags = append(flags, commonFlags...)
 	flags = append(flags, dryRunFlag())
 	flags = append(flags, newBoolFlag(PROMOTE_FLAG, "p", "Promote the change from stage to prod", false))
+	flags = append(flags, newStringFlag(PARAM_VALUE_FILE_FLAG, "", "Read the param value from this file, - reads it from stdin. The <paramValue> argument is then left out", ""))
 
 	return &cli.Command{
 		Name:      "update",
@@ -169,25 +199,45 @@ func updateParamsCommand(commonFlags []cli.Flag, clientConfig *types.ClientConfi
 <paramValue> is the second required argument. This is the value to set the param to. Use "-" to unset the parameter.
 <appPathGlob> is the third required argument. ` + PATH_SPEC_HELP + `
 
+With --value-file, the value is read from a file or from stdin and the <paramValue> argument is left out.
+Use this for a secret value, it keeps the value out of the command line and the shell history.
+
 Examples:
   Update parameter value: openrun param update port 8888 /myapp
-  Delete parameter value: openrun param update port - /myapp`,
+  Delete parameter value: openrun param update port - /myapp
+  Value from stdin:       echo -n "s3cret" | openrun param update --value-file - api_key /myapp
+  Value from a file:      openrun param update --value-file ./key.txt api_key /myapp`,
 		Action: func(cCtx *cli.Context) error {
-			if cCtx.NArg() != 3 {
-				return fmt.Errorf("expected three arguments: <paramName> <paramValue> <appPathGlob>")
+			var paramValue, appPathGlob string
+			if valueFile := cCtx.String(PARAM_VALUE_FILE_FLAG); valueFile != "" {
+				if cCtx.NArg() != 2 {
+					return fmt.Errorf("expected two arguments with --%s: <paramName> <appPathGlob>", PARAM_VALUE_FILE_FLAG)
+				}
+				var err error
+				if paramValue, err = readParamValue(valueFile, os.Stdin); err != nil {
+					return err
+				}
+				appPathGlob = cCtx.Args().Get(1)
+			} else {
+				if cCtx.NArg() != 3 {
+					return fmt.Errorf("expected three arguments: <paramName> <paramValue> <appPathGlob>")
+				}
+				paramValue = cCtx.Args().Get(1)
+				appPathGlob = cCtx.Args().Get(2)
 			}
 
 			client := newHttpClient(clientConfig)
 			defer client.CloseIdleConnections()
+			// The name and value go in the request body, the url is written to
+			// the server logs
+			updateRequest := types.UpdateParamRequest{ParamName: cCtx.Args().Get(0), ParamValue: paramValue}
 			values := url.Values{}
-			values.Add("paramName", cCtx.Args().Get(0))
-			values.Add("paramValue", cCtx.Args().Get(1))
-			values.Add("appPathGlob", cCtx.Args().Get(2))
+			values.Add("appPathGlob", appPathGlob)
 			values.Add(DRY_RUN_ARG, strconv.FormatBool(cCtx.Bool(DRY_RUN_FLAG)))
 			values.Add(PROMOTE_ARG, strconv.FormatBool(cCtx.Bool(PROMOTE_FLAG)))
 
 			var updateResponse types.AppLinkAccountResponse
-			err := client.Post("/_openrun/update_param", values, nil, &updateResponse)
+			err := client.Post("/_openrun/update_param", values, &updateRequest, &updateResponse)
 			if err != nil {
 				return err
 			}

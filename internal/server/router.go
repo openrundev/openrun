@@ -4,6 +4,7 @@
 package server
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/hmac"
@@ -320,7 +321,7 @@ func formatRedirectHost(host string) string {
 
 func (h *Handler) callApp(w http.ResponseWriter, r *http.Request) {
 	if h.Debug().Enabled() {
-		h.Debug().Str("method", r.Method).Str("url", r.URL.String()).Msg("App Received request")
+		h.Debug().Str("method", r.Method).Str("url", system.RedactedRequestURI(r)).Msg("App Received request")
 	}
 
 	requestDomain := system.GetHostname(r.Host)
@@ -564,7 +565,7 @@ func (h *Handler) apiHandler(w http.ResponseWriter, r *http.Request, remote bool
 		}
 	}
 
-	h.Trace().Str("method", r.Method).Str("url", r.URL.String()).Err(err).Msg("API Received request")
+	h.Trace().Str("method", r.Method).Str("url", system.RedactedRequestURI(r)).Err(err).Msg("API Received request")
 	if err != nil {
 		if reqError, ok := err.(types.RequestError); ok {
 			w.Header().Add("Content-Type", "application/json")
@@ -728,7 +729,7 @@ func (h *Handler) webhookHandler(w http.ResponseWriter, r *http.Request, webhook
 		}
 	}()
 
-	h.Trace().Str("method", r.Method).Str("url", r.URL.String()).Msg("API Received request")
+	h.Trace().Str("method", r.Method).Str("url", system.RedactedRequestURI(r)).Msg("API Received request")
 
 	var resp any
 	if reload && system.IsGit(app.SourceUrl) {
@@ -1038,8 +1039,30 @@ func (h *Handler) updateParam(r *http.Request) (any, error) {
 		return nil, types.CreateRequestError("appPathGlob is required", http.StatusBadRequest)
 	}
 
+	// The param name and value are read from the request body: a param can
+	// hold a secret and the request url is written to logs. Clients older
+	// than this change send both as query parameters with an empty body
+	paramName, paramValue := r.URL.Query().Get("paramName"), r.URL.Query().Get("paramValue")
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, types.CreateRequestError(err.Error(), http.StatusBadRequest)
+	}
+	if len(bytes.TrimSpace(body)) > 0 {
+		var updateRequest types.UpdateParamRequest
+		if err := json.Unmarshal(body, &updateRequest); err != nil {
+			return nil, types.CreateRequestError(err.Error(), http.StatusBadRequest)
+		}
+		paramValue = updateRequest.ParamValue
+		if updateRequest.ParamName != "" {
+			paramName = updateRequest.ParamName
+		}
+	}
+	if paramName == "" {
+		return nil, types.CreateRequestError("paramName is required", http.StatusBadRequest)
+	}
+
 	updateResult, err := h.server.UpdateAppParams(r.Context(), appPathGlob, DeployOptions{DryRun: dryRun, Promote: promote},
-		r.URL.Query().Get("paramName"), r.URL.Query().Get("paramValue"))
+		paramName, paramValue)
 	return updateResult, err
 }
 

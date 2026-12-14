@@ -67,6 +67,7 @@ openrun param update APP_MODULE basic_app:app fasthtmlapp.localhost:/
 
 - **Staged:** param updates are staged, they can be promoted after verification.
 - **Delete:** pass `-` as the value to the update.
+- **Value from a file or stdin:** `--value-file <file>` reads the value from a file, `--value-file -` from stdin, and the value argument is left out: `openrun param update --value-file - API_KEY /myapp`. Use this for a secret value, it keeps the value out of the command line. The value is sent to the server in the request body, it is not written to the server logs.
 - **List:** `openrun param list` views the app params.
 
 **Secrets as params.** Set the value as `{{secret "vault_prod" "MY_KEY_NAME"}}`. The secret is resolved when the container is started and the value is passed to the container in its env. The app has to declare the secrets it accesses and be approved for them: with the built-in specs, the `secrets` param holds the allowlist (empty by default), for example `--param secrets='[["MY_KEY_NAME"]]'`, and `openrun app approve <path>` (or `--approve`) records the access. See [plugin access to secrets]({{< ref "docs/configuration/secrets/#plugin-access-to-secrets" >}}).

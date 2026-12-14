@@ -1613,7 +1613,7 @@ func (a *App) MaterializeSource() (string, error) {
 
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if a.Info().Enabled() {
-		a.Info().Str("method", r.Method).Str("url", r.URL.String()).Msg("App Received request")
+		a.Info().Str("method", r.Method).Str("url", system.RedactedRequestURI(r)).Msg("App Received request")
 	}
 	telemetry.RecordAppRequest(r.Context(), r.Method, a.telemetryIdentityAttrs...)
 
