@@ -7,6 +7,8 @@ This project uses a date based versioning system for tip releases.
 
 ## [Unreleased]
 
+## [v1.2612.140] - 2026-12-14
+
 ### Security
 
 - `openrun param update` no longer writes the param value to the access log. The CLI sent the value as a query parameter of `POST /_openrun/update_param`, and the access log (on by default) records the request url, so a secret set as a param was written to `logs/access.log` in clear. The name and value are now sent in the request body as `{"param_name": ..., "param_value": ...}`. The server still accepts the `paramName` and `paramValue` query parameters of older clients. A CLI with this change needs a server with this change: an older server does not read the body. Values set with `param update` before this release are in the existing access log files and in any system the log was shipped to, secrets set this way should be rotated ([#129](https://github.com/openrundev/openrun/issues/129)).
