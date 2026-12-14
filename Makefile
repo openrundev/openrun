@@ -21,6 +21,9 @@ GO_COVER_PACKAGES = $$(GOWORK=off go list ./... | grep -v 'openrun/ui/' | grep -
 GO_LINT_PACKAGES = $$(module=$$(GOWORK=off go list -m); GOWORK=off go list ./... | grep -v 'openrun/ui/' | awk -v module="$$module" '{ sub("^" module, "."); print }')
 GOLANGCI_LINT_VERSION := v2.15.0
 GOLANGCI_LINT = GOWORK=off go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+# Keep in sync with .github/workflows/govulncheck.yml
+GOVULNCHECK_VERSION := v1.9.0
+GOVULNCHECK = GOWORK=off go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 
 # tests/run_cli_tests.sh flags, settable from the make command line, e.g.
 # `make int CONTAINER_COMMANDS=docker POSTGRES=1`. RUN_CLI_TEST_ARGS is an
@@ -68,13 +71,13 @@ ifeq ($(origin .RECIPEPREFIX), undefined)
 endif
 .RECIPEPREFIX = >
 
-.PHONY: help test unit int testui testconsole covtest covtest-parallel covbuild covunit covint covui covclient covreport next-version pro-branch next-pro-version release-pro pro-changelog-publish release-sdk release fullrelease update-dep update-go int_single lint verify build-linux image tags docs-screenshots
+.PHONY: help test unit int testui testconsole covtest covtest-parallel covbuild covunit covint covui covclient covreport next-version pro-branch next-pro-version release-pro pro-changelog-publish release-sdk release fullrelease update-dep update-go int_single lint vulncheck verify build-linux image tags docs-screenshots
 
 help: ## Display this help section
 > @awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "\033[36m%-38s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 test: unit int testui ## Run all tests
-verify: lint test ## Run lint and all tests
+verify: lint vulncheck test ## Run lint, the vulnerability check and all tests
 
 build-linux: ## Build linux binary into dist/
 > mkdir -p $(TARGET_DIR)
@@ -118,6 +121,10 @@ lint: ## Run lint
 > packages="$(GO_LINT_PACKAGES)"
 > $(GOLANGCI_LINT) run $$packages
 > cd pkg/binding && $(GOLANGCI_LINT) run ./...
+
+vulncheck: ## Check for known vulnerabilities in the code and its dependencies (govulncheck)
+> packages="$(GO_LINT_PACKAGES)"
+> $(GOVULNCHECK) $$packages
 
 covunit: ## Run unit tests with coverage and the race detector
 > rm -rf $(OPENRUN_HOME)/coverage/unit && mkdir -p $(OPENRUN_HOME)/coverage/unit
