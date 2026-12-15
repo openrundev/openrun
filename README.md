@@ -304,6 +304,7 @@ The `password` command writes the initial config and prints the generated admin 
 ## One-Click Deploy
 
 - Deploy on [RepoCloud](https://repocloud.io/details/OpenRun/)
+- Deploy on a [Simafri managed VPS](https://www.simafri.com/en/guides/self-host-openrun/) (step-by-step guide)
 
 ## Documentation
 
