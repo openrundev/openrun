@@ -29,8 +29,29 @@ import (
 	k8sapitypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 )
+
+func TestKubeClientSharesConfiguredRateLimit(t *testing.T) {
+	config := &rest.Config{Host: "https://example.test", QPS: 2, Burst: 3}
+	clients, err := newKubeClient(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limiter := clients.CoreV1().RESTClient().GetRateLimiter()
+	if limiter == nil || limiter.QPS() != config.QPS {
+		t.Fatal("expected core client to use the configured rate limit")
+	}
+	for _, client := range []rest.Interface{
+		clients.AppsV1().RESTClient(), clients.AutoscalingV2().RESTClient(),
+		clients.BatchV1().RESTClient(), clients.DiscoveryV1().RESTClient(),
+	} {
+		if client.GetRateLimiter() != limiter {
+			t.Fatal("expected all Kubernetes clients to share the rate limiter")
+		}
+	}
+}
 
 func TestParseKubernetesOptions(t *testing.T) {
 	opts := map[string]string{

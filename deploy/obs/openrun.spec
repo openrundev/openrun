@@ -41,7 +41,7 @@ controls and app lifecycle management.
 export CGO_ENABLED=0
 export GOTOOLCHAIN=local
 go build -mod=vendor -trimpath \
-    -ldflags "-w -X github.com/openrundev/openrun/internal/types.gitCommit=%{git_commit} -X github.com/openrundev/openrun/internal/types.gitVersion=%{version}" \
+    -ldflags "-s -w -X github.com/openrundev/openrun/internal/types.gitCommit=%{git_commit} -X github.com/openrundev/openrun/internal/types.gitVersion=%{version}" \
     -o openrun ./cmd/openrun
 %if 0%{?suse_version}
 %sysusers_generate_pre %{SOURCE1} openrun openrun.conf

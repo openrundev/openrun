@@ -58,7 +58,7 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - -w
+      - -s -w
       - -X github.com/openrundev/openrun/internal/types.gitCommit={{.ShortCommit}}
       - -X github.com/openrundev/openrun/internal/types.gitVersion={{.Version}}
     env:

@@ -39,7 +39,6 @@ import (
 	autoscalingv2apply "k8s.io/client-go/applyconfigurations/autoscaling/v2"
 	corev1apply "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1apply "k8s.io/client-go/applyconfigurations/meta/v1"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/util/retry"
@@ -208,7 +207,7 @@ type KubernetesCM struct {
 	*types.Logger
 	appNamespace string
 	config       *types.ServerConfig
-	clientSet    kubernetes.Interface
+	clientSet    kubeClient
 	restConfig   *rest.Config
 	appConfig    *types.AppConfig
 	appRunDir    string
@@ -279,7 +278,7 @@ func currentNamespace() (string, error) {
 	return strings.TrimSpace(string(b)), nil
 }
 
-func namespaceExists(ctx context.Context, client kubernetes.Interface, name string) (bool, error) {
+func namespaceExists(ctx context.Context, client kubeClient, name string) (bool, error) {
 	_, err := client.CoreV1().Namespaces().Get(ctx, name, meta.GetOptions{})
 	if err == nil {
 		return true, nil
@@ -295,7 +294,7 @@ func NewKubernetesCM(logger *types.Logger, config *types.ServerConfig, appConfig
 	if err != nil {
 		return nil, fmt.Errorf("error loading config: %w", err)
 	}
-	clientSet, err := kubernetes.NewForConfig(cfg)
+	clientSet, err := newKubeClient(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("error creating clientset: %w", err)
 	}

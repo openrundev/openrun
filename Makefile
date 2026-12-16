@@ -81,7 +81,7 @@ verify: lint vulncheck test ## Run lint, the vulnerability check and all tests
 
 build-linux: ## Build linux binary into dist/
 > mkdir -p $(TARGET_DIR)
-> CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go build -o $(TARGET_DIR)/$(BINARY) ./cmd/openrun
+> CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go build -trimpath -ldflags="-s -w" -o $(TARGET_DIR)/$(BINARY) ./cmd/openrun
 
 image: build-linux ## Build docker image
 > docker build -f deploy/Dockerfile -t $(IMAGE_TAG) dist

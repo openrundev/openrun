@@ -29,7 +29,7 @@ import (
 	"github.com/openrundev/openrun/internal/passwd"
 	"github.com/openrundev/openrun/internal/types"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
+	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
@@ -682,9 +682,11 @@ func (s *SecretManager) RekeySecrets(ctx context.Context, providerName string) (
 	return &types.SecretRekeyResponse{Rekeyed: rekeyed, Skipped: skipped}, nil
 }
 
-// awsSecretProvider is a secret provider that reads secrets from AWS Secrets Manager
+// awsSecretProvider reads secrets from AWS Secrets Manager. Both AWS providers
+// store a bound SDK method so reflection on the provider cannot reach the
+// concrete client type and cause the linker to retain every service operation.
 type awsSecretProvider struct {
-	client *secretsmanager.Client
+	getSecretValue func(context.Context, *secretsmanager.GetSecretValueInput, ...func(*secretsmanager.Options)) (*secretsmanager.GetSecretValueOutput, error)
 }
 
 func (a *awsSecretProvider) Configure(ctx context.Context, conf map[string]any) error {
@@ -710,7 +712,7 @@ func (a *awsSecretProvider) Configure(ctx context.Context, conf map[string]any) 
 		return err
 	}
 
-	a.client = secretsmanager.NewFromConfig(cfg)
+	a.getSecretValue = secretsmanager.NewFromConfig(cfg).GetSecretValue
 	return nil
 }
 
@@ -718,7 +720,7 @@ func (a *awsSecretProvider) GetSecret(ctx context.Context, secretName string) (s
 	input := &secretsmanager.GetSecretValueInput{
 		SecretId: aws.String(secretName),
 	}
-	result, err := a.client.GetSecretValue(ctx, input)
+	result, err := a.getSecretValue(ctx, input)
 	if err != nil {
 		return "", err
 	}
@@ -733,7 +735,7 @@ var _ secretProvider = &awsSecretProvider{}
 
 // awsSSMProvider is a secret provider that reads secrets from AWS SSM
 type awsSSMProvider struct {
-	client *ssm.Client
+	getParameter func(context.Context, *ssm.GetParameterInput, ...func(*ssm.Options)) (*ssm.GetParameterOutput, error)
 }
 
 func (a *awsSSMProvider) Configure(ctx context.Context, conf map[string]any) error {
@@ -759,7 +761,7 @@ func (a *awsSSMProvider) Configure(ctx context.Context, conf map[string]any) err
 		return err
 	}
 
-	a.client = ssm.NewFromConfig(cfg)
+	a.getParameter = ssm.NewFromConfig(cfg).GetParameter
 	return nil
 }
 
@@ -769,7 +771,7 @@ func (a *awsSSMProvider) GetSecret(ctx context.Context, secretName string) (stri
 		WithDecryption: aws.Bool(true),
 	}
 
-	out, err := a.client.GetParameter(ctx, input)
+	out, err := a.getParameter(ctx, input)
 	if err != nil {
 		return "", err
 	}
@@ -782,9 +784,11 @@ func (a *awsSSMProvider) GetJoinDelimiter() string {
 
 var _ secretProvider = &awsSSMProvider{}
 
-// vaultSecretProvider is a secret provider that reads secrets from HashiCorp Vault
+// vaultSecretProvider is a secret provider that reads secrets from HashiCorp Vault.
+// Like the AWS providers, it stores bound methods instead of the client.
 type vaultSecretProvider struct {
-	client *api.Client
+	listMounts func(context.Context) (map[string]*api.MountOutput, error)
+	read       func(context.Context, string) (*api.Secret, error)
 }
 
 func getConfigString(conf map[string]any, key string) (string, error) {
@@ -822,7 +826,8 @@ func (v *vaultSecretProvider) Configure(ctx context.Context, conf map[string]any
 
 	// Set the token for authentication
 	client.SetToken(token)
-	v.client = client
+	v.listMounts = client.Sys().ListMountsWithContext
+	v.read = client.Logical().ReadWithContext
 	return nil
 }
 
@@ -835,7 +840,7 @@ func (v *vaultSecretProvider) GetSecret(ctx context.Context, fullPath string) (s
 		return "", fmt.Errorf("invalid vault secret path %q", fullPath)
 	}
 	// 1) List all mounts so we can detect KV versions.
-	mounts, err := v.client.Sys().ListMountsWithContext(ctx)
+	mounts, err := v.listMounts(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to list mounts: %w", err)
 	}
@@ -890,7 +895,7 @@ func (v *vaultSecretProvider) GetSecret(ctx context.Context, fullPath string) (s
 	}
 
 	// 5) Read the secret
-	secret, err := v.client.Logical().ReadWithContext(ctx, readPath)
+	secret, err := v.read(ctx, readPath)
 	if err != nil {
 		return "", fmt.Errorf("error reading %s: %w", readPath, err)
 	}
@@ -952,7 +957,7 @@ var _ secretProvider = &envSecretProvider{}
 
 // kubernetesSecretProvider is a secret provider that reads secrets from Kubernetes secrets
 type kubernetesSecretProvider struct {
-	clientSet *kubernetes.Clientset
+	client    typedcorev1.CoreV1Interface
 	namespace string
 }
 
@@ -990,12 +995,12 @@ func (k *kubernetesSecretProvider) Configure(ctx context.Context, conf map[strin
 		}
 	}
 
-	clientSet, err := kubernetes.NewForConfig(cfg)
+	client, err := typedcorev1.NewForConfig(cfg)
 	if err != nil {
 		return fmt.Errorf("error creating kubernetes clientset: %w", err)
 	}
 
-	k.clientSet = clientSet
+	k.client = client
 	return nil
 }
 
@@ -1011,7 +1016,7 @@ func (k *kubernetesSecretProvider) GetSecret(ctx context.Context, secretName str
 		dataKey = parts[1]
 	}
 
-	secret, err := k.clientSet.CoreV1().Secrets(k.namespace).Get(ctx, k8sSecretName, meta.GetOptions{})
+	secret, err := k.client.Secrets(k.namespace).Get(ctx, k8sSecretName, meta.GetOptions{})
 	if err != nil {
 		return "", fmt.Errorf("error getting kubernetes secret %s: %w", k8sSecretName, err)
 	}

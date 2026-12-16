@@ -5,7 +5,7 @@ export GOTOOLCHAIN=local
 export GOCACHE=$(CURDIR)/.gocache
 GIT_COMMIT := 910b57f
 VERSION := 0.18.3
-LDFLAGS := -w -X github.com/openrundev/openrun/internal/types.gitCommit=$(GIT_COMMIT) -X github.com/openrundev/openrun/internal/types.gitVersion=$(VERSION)
+LDFLAGS := -s -w -X github.com/openrundev/openrun/internal/types.gitCommit=$(GIT_COMMIT) -X github.com/openrundev/openrun/internal/types.gitVersion=$(VERSION)
 
 %:
 	dh $@

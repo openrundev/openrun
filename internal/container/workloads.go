@@ -15,7 +15,6 @@ import (
 	"github.com/openrundev/openrun/internal/types"
 	core "k8s.io/api/core/v1"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
 )
 
 // WorkloadPod is the status of one pod in the OpenRun apps namespace
@@ -66,12 +65,12 @@ type WorkloadMount struct {
 	ReadOnly  bool
 }
 
-func newWorkloadClient(config *types.ServerConfig) (kubernetes.Interface, string, error) {
+func newWorkloadClient(config *types.ServerConfig) (kubeClient, string, error) {
 	cfg, err := loadConfig()
 	if err != nil {
 		return nil, "", fmt.Errorf("error loading kubernetes config: %w", err)
 	}
-	clientSet, err := kubernetes.NewForConfig(cfg)
+	clientSet, err := newKubeClient(cfg)
 	if err != nil {
 		return nil, "", fmt.Errorf("error creating kubernetes client: %w", err)
 	}
@@ -153,7 +152,7 @@ func ListKanikoPods(ctx context.Context, config *types.ServerConfig) ([]Workload
 	return listPods(ctx, client, namespace, "app=kaniko")
 }
 
-func listPods(ctx context.Context, client kubernetes.Interface, namespace, selector string) ([]WorkloadPod, error) {
+func listPods(ctx context.Context, client kubeClient, namespace, selector string) ([]WorkloadPod, error) {
 	pods, err := client.CoreV1().Pods(namespace).List(ctx, meta.ListOptions{
 		LabelSelector: selector,
 	})
@@ -241,7 +240,7 @@ func GetClusterStats(ctx context.Context, config *types.ServerConfig) (*ClusterS
 	}
 
 	stats := &ClusterStats{}
-	if version, err := client.Discovery().ServerVersion(); err == nil {
+	if version, err := serverVersion(ctx, client); err == nil {
 		stats.Version = version.GitVersion
 		stats.Platform = version.Platform
 	}

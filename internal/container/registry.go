@@ -37,7 +37,6 @@ import (
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/watch"
-	"k8s.io/client-go/kubernetes"
 	k8sscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
@@ -364,7 +363,7 @@ func sanitizeName(name string) string {
 	return name
 }
 
-func CreateOrUpdateSecret(ctx context.Context, cs kubernetes.Interface, ns, name string, data map[string][]byte, typ corev1.SecretType) error {
+func CreateOrUpdateSecret(ctx context.Context, cs kubeClient, ns, name string, data map[string][]byte, typ corev1.SecretType) error {
 	existing, err := cs.CoreV1().Secrets(ns).Get(ctx, name, meta.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -395,7 +394,7 @@ type KanikoBuild struct {
 	ExtraArgs     []string
 }
 
-func KanikoJob(ctx context.Context, logger *types.Logger, cs kubernetes.Interface, cfg *rest.Config, r *types.RegistryConfig, dockerCfgJSON []byte, kb KanikoBuild) error {
+func KanikoJob(ctx context.Context, logger *types.Logger, cs kubeClient, cfg *rest.Config, r *types.RegistryConfig, dockerCfgJSON []byte, kb KanikoBuild) error {
 	kb.JobName = sanitizeName(kb.JobName)
 	ns := kb.Namespace
 
@@ -568,7 +567,7 @@ func KanikoJob(ctx context.Context, logger *types.Logger, cs kubernetes.Interfac
 	return nil
 }
 
-func cleanupKanikoResources(logger *types.Logger, cs kubernetes.Interface, ns, jobName string, secretNames []string) {
+func cleanupKanikoResources(logger *types.Logger, cs kubeClient, ns, jobName string, secretNames []string) {
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -584,7 +583,7 @@ func cleanupKanikoResources(logger *types.Logger, cs kubernetes.Interface, ns, j
 	}
 }
 
-func getPodForJob(ctx context.Context, cs kubernetes.Interface, ns, jobName string) (*corev1.Pod, error) {
+func getPodForJob(ctx context.Context, cs kubeClient, ns, jobName string) (*corev1.Pod, error) {
 	listOpts := meta.ListOptions{
 		LabelSelector: fmt.Sprintf("job-name=%s", jobName),
 	}
@@ -599,7 +598,7 @@ func getPodForJob(ctx context.Context, cs kubernetes.Interface, ns, jobName stri
 	return &pods.Items[0], nil
 }
 
-func tailLogs(ctx context.Context, cs kubernetes.Interface, ns, jobName string, lines int64) (string, error) {
+func tailLogs(ctx context.Context, cs kubeClient, ns, jobName string, lines int64) (string, error) {
 	pod, err := getPodForJob(ctx, cs, ns, jobName)
 	if err != nil {
 		return "", err
@@ -628,7 +627,7 @@ func tailLogs(ctx context.Context, cs kubernetes.Interface, ns, jobName string, 
 
 func waitForJobContainerStartOrExit(
 	ctx context.Context,
-	cs kubernetes.Interface,
+	cs kubeClient,
 	ns, jobName, containerName string,
 	timeout time.Duration,
 ) error {
@@ -739,7 +738,7 @@ func waitForJobContainerStartOrExit(
 	}
 }
 
-func waitForTerminalPhase(ctx context.Context, cs kubernetes.Interface, ns, name string) (corev1.PodPhase, error) {
+func waitForTerminalPhase(ctx context.Context, cs kubeClient, ns, name string) (corev1.PodPhase, error) {
 	// Builds run for tens of seconds to minutes; 1s polling keeps API churn
 	// low. The first check runs immediately: by the time this is called the
 	// build stream has completed, so the pod is often already terminal.
@@ -762,7 +761,7 @@ func waitForTerminalPhase(ctx context.Context, cs kubernetes.Interface, ns, name
 	}
 }
 
-func attachAndStream(ctx context.Context, cfg *rest.Config, cs kubernetes.Interface,
+func attachAndStream(ctx context.Context, cfg *rest.Config, cs kubeClient,
 	ns, pod string, contextDir string) error {
 	req := cs.CoreV1().RESTClient().Post().
 		Resource("pods").
