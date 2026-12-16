@@ -71,7 +71,7 @@ ifeq ($(origin .RECIPEPREFIX), undefined)
 endif
 .RECIPEPREFIX = >
 
-.PHONY: help test unit int testui testconsole covtest covtest-parallel covbuild covunit covint covui covclient covreport next-version pro-branch next-pro-version release-pro pro-changelog-publish release-sdk release fullrelease update-dep update-go int_single lint vulncheck verify build-linux image tags docs-screenshots
+.PHONY: help test unit int testui testagent testconsole covtest covtest-parallel covbuild covunit covint covui covclient covreport next-version pro-branch next-pro-version release-pro pro-changelog-publish release-sdk release fullrelease update-dep update-go int_single lint vulncheck verify build-linux image tags docs-screenshots
 
 help: ## Display this help section
 > @awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "\033[36m%-38s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -149,6 +149,15 @@ testui: ## Run the browser-driven integration tests (tests/ui: federated login f
 covui: ## Run the browser-driven integration tests with coverage
 > rm -rf $(OPENRUN_HOME)/coverage/ui && mkdir -p $(OPENRUN_HOME)/coverage/ui $(OPENRUN_HOME)/coverage/client
 > GOWORK=off GOCOVERDIR=$(OPENRUN_HOME)/coverage/ui $(if $(SKIP_BUILD),OPENRUN_TEST_BIN=$(OPENRUN_HOME)/openrun) go test -count=1 ./tests/ui/...
+
+# tests/agent drives a coding agent harness (opencode with the openrun-dev
+# skill from ../skills) against a real server: it calls a model, needs a
+# container runtime and the tailwindcss CLI, and takes minutes. Behind the
+# "agent" build tag, so no other target runs it. OPENRUN_TEST_AGENT_MODEL
+# picks the model, see tests/agent/devpush_test.go for the other settings
+testagent: ## Run the coding agent end to end tests (tests/agent: opencode builds and updates a dev app through app push); not part of test/verify
+> GOWORK=off go vet -tags agent ./tests/agent/...
+> GOWORK=off go test -tags agent -count=1 -v -timeout 45m ./tests/agent/...
 
 testconsole: ## Run the console app integration tests (ui/console_tests, own module)
 > cd ui/console_tests && go test -count=1 ./...

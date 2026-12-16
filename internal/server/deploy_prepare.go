@@ -513,13 +513,13 @@ func (s *Server) prepareCreate(ctx context.Context, appPath string, opts DeployO
 	if err != nil {
 		return nil, err
 	}
+	appEntry.Id = appId
 	if err := s.validateCreateSource(ctx, appEntry); err != nil {
 		if reqErr, ok := err.(types.RequestError); ok {
 			return nil, reqErr
 		}
 		return nil, types.CreateRequestError(err.Error(), http.StatusBadRequest)
 	}
-	appEntry.Id = appId
 	if appEntry.Metadata.SpecFiles, err = s.specFilesFor(appEntry.Metadata.Spec); err != nil {
 		return nil, types.CreateRequestError(err.Error(), http.StatusBadRequest)
 	}
@@ -529,8 +529,8 @@ func (s *Server) prepareCreate(ctx context.Context, appPath string, opts DeployO
 		// verify in the transaction would (which then skips the container).
 		// A git source is checked out first: the entry then points at the
 		// local checkout, as the transaction's load makes it
-		if !opts.Verify || opts.DryRun {
-			return prep, nil
+		if !opts.Verify || opts.DryRun || appEntry.Metadata.ManagedSource {
+			return prep, nil // a managed source is empty until the first push
 		}
 		if _, err := s.checkoutAppSource(ctx, appEntry, createRequestGitRef(appRequest), repoCache); err != nil {
 			s.Debug().Err(err).Msgf("create pre-pass: error checking out %s", appEntry.SourceUrl)

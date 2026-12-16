@@ -105,3 +105,13 @@ func TestComposePromptServices(t *testing.T) {
 		t.Error("service section rendered with no services")
 	}
 }
+
+// The authoring guide of the openrun-dev skill carries every structure guide
+func TestAuthoringGuide(t *testing.T) {
+	guide := AuthoringGuide()
+	for _, want := range []string{"# Writing OpenRun apps", "ace.html(\"/\")", "container.config(container.AUTO", "ace.action(", "FULL CONTAINER"} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("authoring guide is missing %q", want)
+		}
+	}
+}

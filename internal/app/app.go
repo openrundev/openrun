@@ -70,7 +70,10 @@ type App struct {
 	recordedImageName atomic.Pointer[string]
 	// reloadError is written by the file-watcher reload goroutine and read on
 	// the request path, so it needs atomic access
-	reloadError      atomic.Pointer[error]
+	reloadError atomic.Pointer[error]
+	// reloadObserver, when set, is told about each dev mode reload (see
+	// SetReloadObserver)
+	reloadObserver   atomic.Pointer[ReloadObserver]
 	reloadStartTime  time.Time
 	appDev           *dev.AppDev
 	appStyle         *dev.AppStyle
@@ -277,7 +280,18 @@ func NewApp(sourceFS *appfs.SourceFs, workFS *appfs.WorkFs, logger *types.Logger
 func (a *App) Initialize(ctx context.Context, dryRun types.DryRun) error {
 	var reloaded bool
 	var err error
-	if reloaded, err = a.Reload(ctx, false, true, dryRun, ReloadOptions{ReloadContainer: true, Verify: false}); err != nil {
+	start := time.Now()
+	reloaded, err = a.Reload(ctx, false, true, dryRun, ReloadOptions{ReloadContainer: true, Verify: false})
+	if a.IsDev && (reloaded || err != nil) {
+		if reloaded && err == nil {
+			// The app loaded: an error kept from an earlier failed reload
+			// (a push whose source did not load) no longer describes it
+			var noErr error
+			a.reloadError.Store(&noErr)
+		}
+		a.observeReload(ReloadTriggerLoad, start, err)
+	}
+	if err != nil {
 		return err
 	}
 
@@ -1716,6 +1730,97 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	appRouter.ServeHTTP(wrapper, r)
 }
 
+// ReloadObserver is told about the dev mode reloads of an app: the trigger
+// (ReloadTriggerWatch, ReloadTriggerPush or ReloadTriggerLoad), when the reload started and
+// ended, and its error
+type ReloadObserver func(trigger string, start, end time.Time, err error)
+
+const (
+	ReloadTriggerWatch  = "watch"  // a source file change seen by the file watcher
+	ReloadTriggerPush   = "push"   // a source push
+	ReloadTriggerLoad   = "load"   // the first load of the app, by a request
+	ReloadTriggerManual = "manual" // an explicit reload through the management API
+)
+
+// SetReloadObserver registers the receiver of the app's dev mode reload
+// results. The dev status API reports the last one
+func (a *App) SetReloadObserver(observer ReloadObserver) {
+	a.reloadObserver.Store(&observer)
+}
+
+func (a *App) observeReload(trigger string, start time.Time, err error) {
+	if observer := a.reloadObserver.Load(); observer != nil && *observer != nil {
+		(*observer)(trigger, start, time.Now(), err)
+	}
+}
+
+// RecordReload reports the result of a reload which a caller ran on the app
+// directly (the explicit reload API), so that the dev status and later
+// requests reflect it like a watcher or push reload
+func (a *App) RecordReload(trigger string, start time.Time, err error) {
+	if !a.IsDev {
+		return
+	}
+	a.reloadError.Store(&err)
+	a.observeReload(trigger, start, err)
+}
+
+// MarkSelfWrite marks a source path as about to be changed by the server,
+// so the file watcher does not reload for it (see SourceFs.MarkSelfWrite)
+func (a *App) MarkSelfWrite(name string) {
+	a.sourceFS.MarkSelfWrite(name)
+}
+
+// PushReload reloads a dev app after a source push changed its files: one
+// reload for the whole push, whose writes the file watcher was told to
+// ignore. The result is what later requests see, as with a watcher reload.
+// The file watcher is started when it is not running yet (the first load of
+// a managed dev app is a push, not a request).
+//
+// A reload which started after this one was requested has already loaded the
+// pushed source: Reload then does nothing, and the result of that newer
+// reload (which may have failed) is left in place
+func (a *App) PushReload(ctx context.Context) error {
+	start := time.Now()
+	reloaded, err := a.Reload(ctx, true, true, types.DryRunFalse, ReloadOptions{ReloadContainer: true, Verify: false})
+	if !reloaded && err == nil {
+		return nil
+	}
+	a.reloadError.Store(&err)
+	if err == nil {
+		a.initMutex.Lock()
+		watching := a.watcher != nil
+		a.initMutex.Unlock()
+		if !watching {
+			if watchErr := a.startWatcher(); watchErr != nil {
+				a.Warn().Err(watchErr).Msg("error starting watcher after push")
+			}
+		}
+	}
+	a.observeReload(ReloadTriggerPush, start, err)
+	return err
+}
+
+// watchNewDir adds a directory created after the watcher started, with any
+// directories already below it, to the watcher: without this, files added
+// inside it later would fire no events
+func (a *App) watchNewDir(watcher *fsnotify.Watcher, dir string) {
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return nil
+		}
+		for _, pattern := range a.systemConfig.WatchIgnorePatterns {
+			if match, matchErr := doublestar.Match(pattern, path); matchErr == nil && match {
+				return filepath.SkipDir
+			}
+		}
+		if addErr := watcher.Add(path); addErr != nil {
+			a.Debug().Err(addErr).Str("path", path).Msg("error adding new directory to watcher")
+		}
+		return nil
+	})
+}
+
 func (a *App) startWatcher() error {
 	a.initMutex.Lock()
 	defer a.initMutex.Unlock()
@@ -1780,6 +1885,13 @@ func (a *App) startWatcher() error {
 				if rel, err := filepath.Rel(a.SourceUrl, event.Name); err == nil {
 					relName = filepath.ToSlash(rel)
 				}
+				if event.Has(fsnotify.Create) {
+					// A directory created after the watcher started has to
+					// be added, whoever created it
+					if info, statErr := os.Stat(event.Name); statErr == nil && info.IsDir() {
+						a.watchNewDir(watcher, event.Name)
+					}
+				}
 				if relName == dev.STYLE_FILE_PATH {
 					// The tailwind watcher (an external process) rewrites the
 					// output css whenever its inputs change - including the
@@ -1827,8 +1939,16 @@ func (a *App) startWatcher() error {
 							// clear pending for everything the reload will pick up
 							time.Sleep(debounceDur)
 							pendingReload.Store(false)
-							_, err := a.Reload(context.Background(), true, true, types.DryRun(false), ReloadOptions{ReloadContainer: true, Verify: false})
+							reloadStart := time.Now()
+							reloaded, err := a.Reload(context.Background(), true, true, types.DryRun(false), ReloadOptions{ReloadContainer: true, Verify: false})
+							if !reloaded && err == nil {
+								// A reload which started after this one was queued
+								// has loaded the source: its result, which may be
+								// a failure, stays (see PushReload)
+								continue
+							}
 							a.reloadError.Store(&err)
+							a.observeReload(ReloadTriggerWatch, reloadStart, err)
 							if err != nil {
 								a.Error().Err(err).Msg("Error reloading app")
 								if a.IsDev {

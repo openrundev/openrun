@@ -94,6 +94,8 @@ How the profile and system prompt are chosen:
 
 - `app_builder.system_prompt` replaces the embedded base system prompt for all profiles when set.
 - The default profile comes from `app_builder.default_builder_profile`. With no explicit default, a single configured profile is selected automatically; with several profiles, the user chooses.
+- `app_builder.require_profile = true` makes a profile mandatory: the built-in default (no profile configured) is refused. It applies to builder sessions and to dev apps developed from a local checkout.
+- Profiles are also used by [`openrun app push`]({{< ref "devpush" >}}) and `openrun app publish`, for apps a developer builds from a local checkout with their own coding agent. The profile's `agent` is not used there.
 - With no profiles configured, OpenRun uses OpenCode with local publication and no profile-level path restriction.
 
 ## Preview and Publish

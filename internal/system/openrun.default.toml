@@ -487,6 +487,7 @@ security.headers_level = 2
 enabled = false                 # AI app builder (console Builder tab); not supported with the Kubernetes container backend
 preview_path = "/builder/preview" # mount prefix for draft preview apps
 default_builder_profile = ""    # [builder_profile.*] entry used when the user does not pick one; empty auto-uses a single profile or the built-in opencode default
+require_profile = false         # a builder session, and a dev app filled by openrun app push, needs a [builder_profile.*] entry (no built-in default); openrun app publish refuses an app without one
 max_sessions = 5                # concurrent live agent sandboxes
 session_idle_mins = 120         # stop the agent sandbox after idle
 workspace_dir = ""              # default $OPENRUN_HOME/run/builder

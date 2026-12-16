@@ -24,6 +24,9 @@ import (
 // document why it is not exportable) and then add it here.
 var appExportFields = map[string]bool{
 	"path":              true,
+	"from":              true, // create time only: the app a dev app starts from
+	"from_source":       true,
+	"-":                 true, // PublishPath, set by the server
 	"source_url":        true,
 	"is_dev":            true,
 	"app_authn":         true,
@@ -42,6 +45,11 @@ var appExportFields = map[string]bool{
 	"mcp":               true,
 	"stage_at":          true,
 	"verify":            true,
+	// Not exported: they apply to a dev app created with no source url (filled
+	// by openrun app push), which is never declared. Its publish exports the
+	// spec and the bound services the profile set
+	"profile":  true,
+	"services": true,
 }
 
 // bindingExportFields is the CreateBindingRequest equivalent of appExportFields.

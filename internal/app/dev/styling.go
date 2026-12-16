@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -326,6 +327,14 @@ func (s *AppStyle) setupTailwindConfig(templateLocations []string, sourceFS *app
 			return err
 		}
 	}
+	// The watcher is given the real path of the source dir. With a symlink
+	// in the path (/tmp and /var on macOS) the tailwind watcher builds once
+	// but does not match later file events to its sources, so edits to the
+	// templates never reach the stylesheet
+	sourceRoot := sourceFS.Root
+	if resolved, err := filepath.EvalSymlinks(sourceRoot); err == nil {
+		sourceRoot = filepath.ToSlash(resolved)
+	}
 	var buf strings.Builder
 	templateLocations = append(templateLocations, "base_templates/*.go.html")
 	// Add the template locations to the input list
@@ -333,11 +342,11 @@ func (s *AppStyle) setupTailwindConfig(templateLocations []string, sourceFS *app
 		if i > 0 {
 			buf.WriteString(", ")
 		}
-		fmt.Fprintf(&buf, "'%s'", path.Join(sourceFS.Root, loc))
+		fmt.Fprintf(&buf, "'%s'", path.Join(sourceRoot, loc))
 	}
 
 	buf.WriteString(", ")
-	fmt.Fprintf(&buf, "'%s'", path.Join(sourceFS.Root, "static", "*.js"))
+	fmt.Fprintf(&buf, "'%s'", path.Join(sourceRoot, "static", "*.js"))
 
 	var inputContents string
 	if twVersion == types.TailwindVersionLegacy {
@@ -545,6 +554,8 @@ func (s *AppStyle) startTailwindWatcher(logger *types.Logger, templateLocations 
 	}
 	args = append(args, "-i", path.Join(workFS.Root, "style", "input.css"))
 	args = append(args, "-o", targetFile)
+	// The output is written by the process itself, not through sourceFS
+	sourceFS.RegisterGenerated(STYLE_FILE_PATH)
 	logger.Info().Str("command", tailwindCmd).Strs("args", args).Msg("Starting tailwindcss watcher")
 
 	// Setup stdin/stdout for watcher process

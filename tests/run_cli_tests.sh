@@ -466,6 +466,7 @@ cleanup() {
   remove_session_containers
 
   force_rm metadata app_src config1.json config2.json config_k8s.toml sync_test_id.tmp sqlite_tmp verifyapp_tmp pvverify_tmp pv_generation.txt kube_plugins versionstest disk_usage/config_gen.lock flaskhttp/config_gen.lock
+  force_rm devpush_src devpush_named devpush_prof
   force_rm config/ logs/ openrun.toml config_container.toml config_secret_access.toml secret_access_app server.stdout flaskapp idleauthapp idleauth_state.txt idleauth_state_now.txt kube_flaskapp testauthapp pg_flaskapp todo_flaskapp todo_rbac.json streamlitdev stdev_started.txt plugin_ext storeex_app/config_gen.lock
 
   if [[ -n "$POSTGRES_TEST_CONTAINER_ID" ]]; then
@@ -1049,6 +1050,16 @@ git_remote_check_interval_secs = 600
 
 [client]
 default_format = "table"
+
+# Builder profile for commander/test_dev_push.yaml: a dev app created with it
+# by openrun app push gets the static spec, and is published under /e2e_pub
+[builder_profile.e2e]
+agent = "opencode"
+spec = "static"
+prompt = "E2E profile instruction"
+description = "Profile of the e2e suite"
+publish_mode = "path"
+publish_target = "/e2e_pub"
 
 # Remote API surfaces for commander/test_apikey.yaml: REST over TCP + MCP,
 # bearer authenticated (openrun apikey), HTTPS only. external_url defaults to

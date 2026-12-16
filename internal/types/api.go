@@ -56,6 +56,20 @@ type CreateAppRequest struct {
 	MCP              string            `json:"mcp,omitempty"` // JSON MCPConfig document, see ParseMCPArg
 	StageAt          string            `json:"stage_at"`
 	Verify           bool              `json:"verify"`
+	// Profile and Services are for a dev app created with no source url (a
+	// managed source, filled by the push API). Profile names the
+	// [builder_profile.*] entry of the app; Services are the services to
+	// auto bind, out of the ones the profile offers
+	Profile  string   `json:"profile,omitempty,omitzero"`
+	Services []string `json:"services,omitempty,omitzero"`
+	// From, for a dev app created with no source url, names a published app
+	// the dev app starts from: its settings, and its publish path when the
+	// app is published where the dev app's profile publishes. FromSource
+	// asks for the app's source files in the response
+	From       string `json:"from,omitempty,omitzero"`
+	FromSource bool   `json:"from_source,omitempty,omitzero"`
+	// PublishPath is set by the server for a dev app created with From
+	PublishPath string `json:"-"`
 	// fields supported by declarative apply must be merged in applyAppUpdate
 }
 
@@ -203,6 +217,122 @@ type AppCreateResponse struct {
 	ApproveResults []ApproveResult `json:"approve_results"`
 	OrigSourceUrl  string          `json:"orig_source_url"`
 	SourceUrl      string          `json:"source_url"`
+	// ManagedSource is set for a dev app created with no source url: the
+	// server allocated its (empty) source dir, PushCommand fills it
+	ManagedSource bool   `json:"managed_source,omitzero"`
+	PushCommand   string `json:"push_command,omitzero"`
+	// Profile is the builder profile of a dev app created with one: its
+	// instructions and the scaffold files of its spec, to be written into
+	// the local source directory before the first push
+	Profile *AppProfile `json:"profile,omitzero"`
+	// From is set for a dev app created from a published app
+	From *AppFromInfo `json:"from,omitzero"`
+}
+
+// AppFromInfo describes what a dev app created from a published app took
+// from it
+type AppFromInfo struct {
+	App string `json:"app"`
+	// Origin is where the app was read from: "git", the repo of the
+	// profile's git target, or "server", the app on this server
+	Origin string `json:"origin"`
+	// PublishPath is set when a publish of the dev app updates the app. When
+	// empty the dev app is a copy, to be published to a path of its own
+	PublishPath string `json:"publish_path,omitzero"`
+	// Files is the source of the app, when the request asked for it
+	Files []SourceFile `json:"files,omitzero"`
+}
+
+// SourceFile is one file of an app's source
+type SourceFile struct {
+	Name       string `json:"name"`
+	Executable bool   `json:"executable,omitzero"`
+	Content    []byte `json:"content"`
+}
+
+// AppProfileInfo describes a [builder_profile.*] entry for a developer who
+// builds an app from a local checkout with openrun app push
+type AppProfileInfo struct {
+	Name          string   `json:"name"`
+	Description   string   `json:"description,omitzero"`
+	Spec          string   `json:"spec,omitzero"`
+	Services      []string `json:"services"`                // services offered for auto binding
+	PublishMode   string   `json:"publish_mode,omitzero"`   // "" (anywhere), subdomain, path or glob
+	PublishTarget string   `json:"publish_target,omitzero"` // the target of the publish mode
+	PublishTo     string   `json:"publish_to"`              // local, or git
+	GitRepo       string   `json:"git_repo,omitzero"`       // git: the repo a publish commits to
+	GitBranch     string   `json:"git_branch,omitzero"`
+	Default       bool     `json:"default,omitzero"` // used when no profile is named
+}
+
+// AppProfile is a profile with what a coding agent needs to build an app
+// under it. Instructions are the profile's part of the builder prompt: its
+// prompt, the note on its spec and the environment variables of the bound
+// services. With ReplaceGuide the instructions stand in place of the general
+// app authoring guidance. Files are the scaffold files of the spec
+type AppProfile struct {
+	AppProfileInfo
+	Instructions  string            `json:"instructions"`
+	ReplaceGuide  bool              `json:"replace_guide,omitzero"`
+	BoundServices []string          `json:"bound_services,omitzero"` // create response: the services bound to the app
+	Files         map[string]string `json:"files"`
+}
+
+// AppProfileListResponse lists the builder profiles
+type AppProfileListResponse struct {
+	Profiles []AppProfileInfo `json:"profiles"`
+	// Required is set when a dev app can be created, and published, only
+	// with a profile (app_builder.require_profile)
+	Required bool `json:"required"`
+}
+
+// PublishAppRequest releases a managed dev app as a prod app, from the
+// source the server has for it
+type PublishAppRequest struct {
+	Path        string `json:"path"`                  // the dev app
+	PublishPath string `json:"publish_path,omitzero"` // the prod app path; empty is the path of the last publish
+	Profile     string `json:"profile,omitzero"`      // gives a profile to a dev app which has none
+	Approve     bool   `json:"approve,omitzero"`      // local publish: approve the plugin permissions (app:approve)
+	Promote     bool   `json:"promote,omitzero"`      // local publish: promote the update from staging to prod (app:promote)
+	Sync        bool   `json:"sync,omitzero"`         // git publish: run the sync entry which covers the repo now (sync:run)
+	Message     string `json:"message,omitzero"`      // git publish: the commit message
+}
+
+// PublishSyncInfo is a sync entry which deploys what a git publish commits
+type PublishSyncInfo struct {
+	Id               string `json:"id"`
+	Path             string `json:"path"`
+	Scheduled        bool   `json:"scheduled"`
+	FrequencyMinutes int    `json:"frequency_minutes,omitzero"`
+	Promote          bool   `json:"promote"`
+	Approve          bool   `json:"approve"`
+}
+
+// PublishAppResponse is the result of a publish
+type PublishAppResponse struct {
+	Path         string `json:"path"`          // the dev app
+	PublishPath  string `json:"publish_path"`  // as declared
+	ResolvedPath string `json:"resolved_path"` // on this server, a relative domain expanded
+	Mode         string `json:"mode"`          // local or git
+	Profile      string `json:"profile,omitzero"`
+	Source       string `json:"source"`  // the source url of the published app
+	Created      bool   `json:"created"` // the first publish to the path
+	Files        int    `json:"files"`   // source files published
+
+	// git publish
+	Repo        string            `json:"repo,omitzero"`
+	Branch      string            `json:"branch,omitzero"`
+	CommitSha   string            `json:"commit_sha,omitzero"`
+	SyncEntries []PublishSyncInfo `json:"sync_entries,omitzero"`
+	SyncRun     *SyncJobStatus    `json:"sync_run,omitzero"` // the result of the sync run asked for
+
+	// The published app on this server: after a local publish, and after a
+	// git publish when the app exists here
+	Url            string `json:"url,omitzero"`
+	StagingUrl     string `json:"staging_url,omitzero"`
+	StagingVersion int    `json:"staging_version,omitzero"`
+	ProdVersion    int    `json:"prod_version,omitzero"`
+	Promoted       bool   `json:"promoted,omitzero"` // prod runs the staging version
 }
 
 type AppDeleteResponse struct {
@@ -842,4 +972,117 @@ func Int64ToInt32(v int64) (int32, error) {
 		return 0, fmt.Errorf("value %d overflows int32", v)
 	}
 	return int32(v), nil
+}
+
+// PushFile is one file of a dev source push manifest. Name is slash
+// separated and relative to the source root
+type PushFile struct {
+	Name   string `json:"name"`
+	Sha256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+	Mode   uint32 `json:"mode,omitzero"`
+}
+
+// PushManifest is the full desired state of a managed dev app's source: the
+// request of the push plan API and the manifest part of the push commit API
+type PushManifest struct {
+	Path     string     `json:"path"`
+	Files    []PushFile `json:"files"`
+	Approve  bool       `json:"approve,omitzero"`   // commit only: approve new plugin permissions (app:approve)
+	NoDelete bool       `json:"no_delete,omitzero"` // commit only: keep files which earlier pushes uploaded and this one omits
+}
+
+// PushGenerated is a file the server generated in the app's source dir. For
+// a removed file, Sha256 is the hash of its last content
+type PushGenerated struct {
+	Name   string `json:"name"`
+	Sha256 string `json:"sha256"`
+	Size   int64  `json:"size,omitzero"`
+}
+
+// PushPlanResponse is what a commit of the manifest would do
+type PushPlanResponse struct {
+	Generation       int             `json:"generation"`
+	Missing          []string        `json:"missing"`   // names whose content the client has to upload
+	Delete           []string        `json:"delete"`    // names a commit removes
+	Conflicts        []string        `json:"conflicts"` // paths blocked by content push did not upload
+	Generated        []PushGenerated `json:"generated"`
+	GeneratedRemoved []PushGenerated `json:"generated_removed"`
+}
+
+// PushFileResponse is the content of one server generated file
+type PushFileResponse struct {
+	Name    string `json:"name"`
+	Sha256  string `json:"sha256"`
+	Content []byte `json:"content"`
+}
+
+// DevPushInfo describes the last push to a managed dev app
+type DevPushInfo struct {
+	Time    time.Time `json:"time"`
+	User    string    `json:"user"`
+	Changed int       `json:"changed"`
+	Deleted int       `json:"deleted"`
+}
+
+// DevReloadInfo describes the last reload of a dev app
+type DevReloadInfo struct {
+	Id         int64     `json:"id"`
+	Trigger    string    `json:"trigger"` // push, watch (a file change on the server), load (a request) or manual (the reload API)
+	Start      time.Time `json:"start"`
+	DurationMs int64     `json:"duration_ms"`
+	Phase      string    `json:"phase,omitzero"` // of a failed reload: definition, build or container
+	Error      string    `json:"error,omitzero"`
+}
+
+// DevApprovalInfo lists the plugin loads and permissions waiting for approval
+type DevApprovalInfo struct {
+	NeedsApproval  bool         `json:"needs_approval"`
+	NewLoads       []string     `json:"new_loads"`
+	NewPermissions []Permission `json:"new_permissions"`
+}
+
+// DevContainerInfo is the state of a dev app's container
+type DevContainerInfo struct {
+	Id      string `json:"id"`
+	Name    string `json:"name"`
+	Running bool   `json:"running"`
+	State   string `json:"state"`
+	Logs    string `json:"logs,omitzero"`
+}
+
+// Dev app states reported by DevStatusResponse
+const (
+	DevStateEmpty         = "empty"          // managed source, nothing pushed yet
+	DevStateUnknown       = "unknown"        // no reload since the server started
+	DevStateReloading     = "reloading"      // a reload is running
+	DevStateOk            = "ok"             // last reload succeeded
+	DevStateError         = "error"          // last reload failed
+	DevStateNeedsApproval = "needs_approval" // plugin permissions are waiting for approval
+)
+
+// DevStatusResponse is the dev status of a dev app: the result of its last
+// reload, and for a managed source the push state. The push commit API
+// returns it with the Changed and Deleted counts of that push
+type DevStatusResponse struct {
+	Path             string            `json:"path"`
+	Url              string            `json:"url"`
+	State            string            `json:"state"`
+	ManagedSource    bool              `json:"managed_source"`
+	Profile          string            `json:"profile,omitzero"`      // the builder profile of the app
+	PublishPath      string            `json:"publish_path,omitzero"` // where openrun app publish last published the app
+	Generation       int               `json:"generation"`
+	LastPush         *DevPushInfo      `json:"last_push,omitzero"`
+	Reload           *DevReloadInfo    `json:"reload,omitzero"`
+	Approval         *DevApprovalInfo  `json:"approval,omitzero"`
+	Container        *DevContainerInfo `json:"container,omitzero"`
+	Generated        []PushGenerated   `json:"generated"`
+	GeneratedRemoved []PushGenerated   `json:"generated_removed"`
+}
+
+// PushCommitResponse is the result of a push commit
+type PushCommitResponse struct {
+	DevStatusResponse
+	Changed int `json:"changed"`
+	Deleted int `json:"deleted"`
 }

@@ -1083,5 +1083,7 @@ func (s *Server) removeAppRuntimeResources(ctx context.Context, appIds []types.A
 			errs = append(errs, fmt.Errorf("removing run dir of app %s: %w", appId, err))
 		}
 	}
+	// After the containers, which mount it: the pushed source of managed dev apps
+	s.removeManagedSources(appIds)
 	return errors.Join(errs...)
 }

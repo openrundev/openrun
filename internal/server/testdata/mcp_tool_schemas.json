@@ -344,6 +344,10 @@
         "description": "the app's login: none (anonymous), system (the admin account), builtin, or an [auth.*]/saml_<name> entry. Default security.app_default_auth_type. The app is reachable as soon as it is created, so set this for an app which must not be anonymous",
         "type": "string"
       },
+      "dev": {
+        "description": "create a dev app, which serves its source dir directly and reloads on change. With no source_url the server allocates an empty source dir: run the returned push_command on the machine with the source to upload it, after every batch of edits",
+        "type": "boolean"
+      },
       "dry_run": {
         "description": "preview without applying",
         "type": "boolean"
@@ -367,8 +371,22 @@
         "description": "the app path to create, like /myapp",
         "type": "string"
       },
+      "profile": {
+        "description": "with dev and no source_url: the builder profile of the app, a name from list_profiles. The result then carries the profile's instructions and the scaffold files to write into the local source directory",
+        "type": "string"
+      },
+      "services": {
+        "description": "with profile: the services to bind to the app, out of the ones the profile offers, like postgres/main. Their connection details reach the app as environment variables",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
+      },
       "source_url": {
-        "description": "app source: git url, github shorthand like github.com/org/repo/folder, or server-local directory path",
+        "description": "app source: git url, github shorthand like github.com/org/repo/folder, or server-local directory path. Leave empty together with dev for a dev app filled from a local checkout by openrun app push",
         "type": "string"
       },
       "spec": {
@@ -377,8 +395,7 @@
       }
     },
     "required": [
-      "path",
-      "source_url"
+      "path"
     ],
     "type": "object"
   },
@@ -438,6 +455,23 @@
     ],
     "type": "object"
   },
+  "dev_status": {
+    "additionalProperties": false,
+    "properties": {
+      "logs": {
+        "description": "number of trailing container log lines to include, 0 for none",
+        "type": "integer"
+      },
+      "path": {
+        "description": "the dev app path, like /myapp or example.com:/myapp",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path"
+    ],
+    "type": "object"
+  },
   "get_action": {
     "additionalProperties": false,
     "properties": {
@@ -490,6 +524,29 @@
     },
     "required": [
       "path"
+    ],
+    "type": "object"
+  },
+  "get_profile": {
+    "additionalProperties": false,
+    "properties": {
+      "name": {
+        "description": "the profile name, from list_profiles",
+        "type": "string"
+      },
+      "services": {
+        "description": "services bound to the app, to have their environment variables named in the instructions",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
+      }
+    },
+    "required": [
+      "name"
     ],
     "type": "object"
   },
@@ -648,6 +705,10 @@
     },
     "type": "object"
   },
+  "list_profiles": {
+    "additionalProperties": false,
+    "type": "object"
+  },
   "list_providers": {
     "additionalProperties": false,
     "properties": {
@@ -799,6 +860,43 @@
     },
     "required": [
       "name"
+    ],
+    "type": "object"
+  },
+  "publish_app": {
+    "additionalProperties": false,
+    "properties": {
+      "approve": {
+        "description": "local publish: approve the plugin permissions the source asks for (requires app:approve). Only when the user agreed to the list",
+        "type": "boolean"
+      },
+      "message": {
+        "description": "git publish: the commit message",
+        "type": "string"
+      },
+      "path": {
+        "description": "the dev app to publish, like /myapp_dev",
+        "type": "string"
+      },
+      "profile": {
+        "description": "gives a builder profile to a dev app which was created without one",
+        "type": "string"
+      },
+      "promote": {
+        "description": "local publish: promote the update from staging to prod (requires app:promote)",
+        "type": "boolean"
+      },
+      "publish_path": {
+        "description": "the prod app path, like /myapp or example.com:/. Needed for the first publish; later publishes go to the same path",
+        "type": "string"
+      },
+      "sync": {
+        "description": "git publish: run the sync entry which deploys the repo now, instead of waiting for its schedule (requires sync:run)",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "path"
     ],
     "type": "object"
   },

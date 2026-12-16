@@ -153,6 +153,9 @@ The Containerfile builds the backend (any language/framework, e.g. FastAPI)
 listening on the configured port; requests under /api reach it, every other
 route renders go.html templates as in the pure-Starlark shape. The templates
 call the backend with htmx (hx-get="{{ $.AppPath }}/api/...").
+The backend receives the request path unchanged, with the /api prefix: define
+its routes as /api/... . OpenRun health checks the container with GET / on
+the configured port, so the backend must answer / with status 200 too.
 `
 
 // actionsGuide: OpenRun Actions - form-driven Starlark apps with an
@@ -276,30 +279,62 @@ func composePrompt(systemPrompt, spec, specKind, userPrompt string, profile *typ
 		b.WriteString(editPreamble)
 		fmt.Fprintf(&b, "\nThe app being modified is deployed at %s.\n", editApp)
 	} else if spec != "" {
-		fmt.Fprintf(&b, "\nThis app uses the OpenRun %q spec: its scaffold files (including app.star) "+
-			"are already in the workspace. Build within that structure - keep the existing app.star "+
-			"entry points and config files valid rather than replacing the structure.\n", spec)
+		b.WriteString(specNote(spec))
 	}
-	if len(services) > 0 {
-		where := "at runtime"
-		if specKind == SpecKindContainer {
-			where = "inside the app's container"
-		}
-		fmt.Fprintf(&b, "\nThe app is bound to the following services. Their connection details are\n"+
-			"provided as ENVIRONMENT VARIABLES %s; read them from the\n"+
-			"environment - never hardcode, invent or ask for credentials, and do not add\n"+
-			"configuration settings for them:\n", where)
-		for _, id := range services {
-			serviceType, _, _ := strings.Cut(id, "/")
-			prefix := strings.ToUpper(serviceType)
-			fmt.Fprintf(&b, "- %s (service %s): variables prefixed %s_, typically %s_URL\n",
-				serviceType, id, prefix, prefix)
-		}
-	}
+	b.WriteString(servicesNote(specKind, services))
 	if editApp != "" {
 		b.WriteString("\nMake the following change to the app:\n\n" + userPrompt)
 	} else {
 		b.WriteString("\nBuild the following app:\n\n" + userPrompt)
 	}
 	return b.String()
+}
+
+// specNote is the prompt text for an app which starts from a spec scaffold
+func specNote(spec string) string {
+	return fmt.Sprintf("\nThis app uses the OpenRun %q spec: its scaffold files (including app.star) "+
+		"are already in the workspace. Build within that structure - keep the existing app.star "+
+		"entry points and config files valid rather than replacing the structure.\n", spec)
+}
+
+// servicesNote states the environment variable contract of the services
+// bound to the app, empty with no services
+func servicesNote(specKind string, services []string) string {
+	if len(services) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	where := "at runtime"
+	if specKind == SpecKindContainer {
+		where = "inside the app's container"
+	}
+	fmt.Fprintf(&b, "\nThe app is bound to the following services. Their connection details are\n"+
+		"provided as ENVIRONMENT VARIABLES %s; read them from the\n"+
+		"environment - never hardcode, invent or ask for credentials, and do not add\n"+
+		"configuration settings for them:\n", where)
+	for _, id := range services {
+		serviceType, _, _ := strings.Cut(id, "/")
+		prefix := strings.ToUpper(serviceType)
+		fmt.Fprintf(&b, "- %s (service %s): variables prefixed %s_, typically %s_URL\n",
+			serviceType, id, prefix, prefix)
+	}
+	return b.String()
+}
+
+// ProfileInstructions returns the part of the session prompt which comes
+// from a builder profile, for a coding agent which builds the app outside
+// the builder (openrun app push): the profile's prompt, the note on its
+// spec and the environment variables of the bound services. The base
+// authoring guidance is not included (see AuthoringGuide); a profile with
+// replace set gives its prompt in place of that guidance
+func ProfileInstructions(spec, specKind string, profile *types.BuilderProfileConfig, services []string) string {
+	var b strings.Builder
+	if profile != nil && profile.Prompt != "" {
+		b.WriteString(strings.TrimSpace(profile.Prompt) + "\n")
+	}
+	if spec != "" {
+		b.WriteString(specNote(spec))
+	}
+	b.WriteString(servicesNote(specKind, services))
+	return strings.TrimSpace(b.String())
 }

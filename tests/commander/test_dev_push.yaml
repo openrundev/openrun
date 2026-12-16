@@ -1,0 +1,273 @@
+# Dev source push e2e: a dev app created without a source gets a server
+# allocated source dir (app_src/<app id>); "openrun app push" uploads a local
+# dir into it and reloads the app once, printing the reload result; "openrun
+# app dev-status" reports the last reload. Files the server generates are
+# downloaded into the local dir; only files an earlier push uploaded are
+# deleted.
+config:
+  env:
+    CL_CONFIG_FILE: openrun.toml
+    GOCOVERDIR: ${GOCOVERDIR}/../client
+    MAIN_HTTP_PORT: ${MAIN_HTTP_PORT}
+tests:
+  devpush0010: # the local source
+    command: |
+      rm -rf devpush_src && mkdir -p devpush_src
+      cat > devpush_src/app.star <<'EOF2'
+      def handler(req):
+          return {"msg": "push v1"}
+
+      app = ace.app("pushed", routes=[ace.api("/", handler, type=ace.JSON)])
+      EOF2
+  devpush0020: # push to an app which does not exist
+    command: ../openrun app push ./devpush_src /devpush
+    stderr: "use --create"
+    exit-code: 1
+  devpush0030: # dry run of a create
+    command: ../openrun app push --create --dry-run ./devpush_src /devpush
+    stderr: "would be created"
+    exit-code: 1
+  devpush0040: # create and push
+    command: ../openrun app push --create ./devpush_src /devpush
+    stdout:
+      contains:
+        - "Created dev app /devpush"
+        - "1 file(s) changed, 0 deleted"
+        - "Reload ok"
+    exit-code: 0
+  devpush0050: # the app serves the pushed source
+    command: curl -su "admin:qwerty" localhost:${MAIN_HTTP_PORT}/devpush
+    stdout: "push v1"
+  devpush0060: # the source dir is named by the app id, under app_src, with its state file
+    command: ls app_src | grep -c "^app_dev_"
+    stdout:
+      exactly: "2"
+  devpush0070: # the generated config lock was downloaded into the local dir
+    command: test -f devpush_src/config_gen.lock && echo downloaded
+    stdout: "downloaded"
+  devpush0080: # an unchanged source pushes nothing
+    command: ../openrun app push ./devpush_src /devpush
+    stdout: "Nothing to push"
+    exit-code: 0
+  devpush0090: # dry run lists the upload
+    command: perl -i -pe 's/push v1/push v2/' devpush_src/app.star && ../openrun app push --dry-run ./devpush_src /devpush
+    stdout:
+      contains:
+        - "Upload: 1"
+        - "app.star"
+    exit-code: 0
+  devpush0100: # the dry run changed nothing
+    command: curl -su "admin:qwerty" localhost:${MAIN_HTTP_PORT}/devpush
+    stdout: "push v1"
+  devpush0110: # push the edit and a file in a new directory
+    command: mkdir -p devpush_src/static/sub && echo "sub file" > devpush_src/static/sub/a.txt && ../openrun app push ./devpush_src /devpush
+    stdout:
+      contains:
+        - "2 file(s) changed"
+        - "Reload ok"
+    exit-code: 0
+  devpush0120:
+    command: curl -su "admin:qwerty" localhost:${MAIN_HTTP_PORT}/devpush
+    stdout: "push v2"
+  devpush0130: # the file in the new directory is served
+    command: curl -su "admin:qwerty" localhost:${MAIN_HTTP_PORT}/devpush/static/sub/a.txt
+    stdout: "sub file"
+  devpush0140: # a file the server did not get from push survives a push which deletes another
+    command: |
+      echo "container output" > app_src/$(ls app_src | grep "^app_dev_" | grep -v push.json | head -n1)/artifact.bin
+      sleep 1 # the direct write reloads the app through the file watcher; let it finish
+      rm -r devpush_src/static/sub
+      ../openrun app push ./devpush_src /devpush
+    stdout: "0 file(s) changed, 1 deleted"
+    exit-code: 0
+  devpush0150:
+    command: ls app_src/$(ls app_src | grep "^app_dev_" | grep -v push.json | head -n1)
+    stdout:
+      contains:
+        - "artifact.bin"
+      not-contains:
+        - "a.txt"
+  devpush0160: # a broken definition: the push reports the error and exits 1
+    command: echo 'app = ace.app("broken"' > devpush_src/app.star && ../openrun app push ./devpush_src /devpush
+    stdout:
+      contains:
+        - "Reload FAILED (definition)"
+        - "app.star"
+    exit-code: 1
+  devpush0170: # dev-status reports the same
+    command: ../openrun app dev-status /devpush
+    stdout:
+      contains:
+        - "push generation"
+        - "Reload FAILED (definition)"
+    exit-code: 1
+  devpush0180: # json status
+    command: ../openrun app dev-status --format json /devpush
+    stdout:
+      contains:
+        - '"state": "error"'
+        - '"trigger": "push"'
+    exit-code: 1
+  devpush0185: # the same source pushed again after a failed reload retries the reload
+    command: ../openrun app push ./devpush_src /devpush
+    stdout:
+      contains:
+        - "reloaded the app"
+        - "Reload FAILED (definition)"
+    exit-code: 1
+  devpush0190: # a plugin load needs approval: exit 2 with the permission list
+    command: |
+      cat > devpush_src/app.star <<'EOF2'
+      load("exec.in", "exec")
+
+      def handler(req):
+          return {"msg": "push v3"}
+
+      app = ace.app("pushed", routes=[ace.api("/", handler, type=ace.JSON)],
+          permissions=[ace.permission("exec.in", "run", ["ls"])])
+      EOF2
+      ../openrun app push ./devpush_src /devpush
+    stdout:
+      contains:
+        - "Needs approval"
+        - "exec.in"
+    exit-code: 2
+  devpush0200: # approved by the push
+    command: ../openrun app push --approve ./devpush_src /devpush
+    stdout: "Reload ok"
+    exit-code: 0
+  devpush0210:
+    command: curl -su "admin:qwerty" localhost:${MAIN_HTTP_PORT}/devpush
+    stdout: "push v3"
+  devpush0220: # .openrunignore excludes a file from the push
+    command: echo "*.secret" > devpush_src/.openrunignore && echo "k" > devpush_src/local.secret && ../openrun app push --dry-run ./devpush_src /devpush
+    stdout:
+      contains:
+        - "local.secret (ignored)"
+    exit-code: 0
+  devpush0230: # a dev app over a named directory is not pushable
+    command: cp -r ./testapp devpush_named && ../openrun app create --dev ./devpush_named /devpush_named && ../openrun app push ./devpush_src /devpush_named
+    stderr: "has a source of its own"
+    exit-code: 1
+  devpush0231: # publish: the first publish needs the path of the prod app
+    command: ../openrun app publish /devpush
+    stderr: "publish path is required"
+    exit-code: 1
+  devpush0232: # publish: the first publish creates the prod app, its first version is live
+    command: ../openrun app publish --approve /devpush /devpush_prod
+    stdout:
+      contains:
+        - "Created app /devpush_prod from /devpush"
+        - "Prod and staging are at version 1"
+    exit-code: 0
+  devpush0233:
+    command: curl -su "admin:qwerty" localhost:${MAIN_HTTP_PORT}/devpush_prod
+    stdout: "push v3"
+  devpush0234: # publish: an update lands on staging, at the path of the last publish
+    command: perl -i -pe 's/push v3/push v4/' devpush_src/app.star && ../openrun app push ./devpush_src /devpush && ../openrun app publish /devpush
+    stdout:
+      contains:
+        - "Published as /devpush_prod"
+        - "Published app /devpush_prod from /devpush"
+        - "Staging is at version 2, prod at version 1"
+    exit-code: 0
+  devpush0235:
+    command: curl -su "admin:qwerty" localhost:${MAIN_HTTP_PORT}/devpush_prod
+    stdout: "push v3"
+  devpush0236: # publish: --promote makes the published source live
+    command: ../openrun app publish --promote /devpush
+    stdout:
+      contains:
+        - "Prod and staging are at version 3"
+    exit-code: 0
+  devpush0237:
+    command: curl -su "admin:qwerty" localhost:${MAIN_HTTP_PORT}/devpush_prod
+    stdout: "push v4"
+  devpush0238: # the published app is not a push target, and push has no prod option
+    command: ../openrun app push ./devpush_src /devpush_prod
+    stderr: "openrun app publish"
+    exit-code: 1
+  devpush0239: # the published app is deleted like any app; its source copy and declaration stay behind
+    command: ../openrun app publish --sync /devpush; ../openrun app delete /devpush_prod && rm -rf app_src/devpush_prod
+    stderr: "--sync applies to a git publish"
+  devpush0240: # deleting the app removes its source dir and push state
+    command: ../openrun app delete /devpush && ../openrun app delete /devpush_named && (ls app_src | grep -c "^app_dev_" || true)
+    stdout:
+      contains:
+        - "0"
+  devpush0241: # profile: the dev app is created with the profile's spec, scaffold and instructions
+    command: ../openrun app profile list && rm -rf devpush_prof && mkdir devpush_prof && ../openrun app push --create --profile e2e ./devpush_prof /devpush_prof
+    stdout:
+      contains:
+        - "e2e (default): spec static; publishes locally under /e2e_pub"
+        - "Profile e2e"
+        - "scaffold file(s) of the static spec"
+        - "E2E profile instruction"
+        - "Reload ok"
+    exit-code: 0
+  devpush0242: # profile: the scaffold is in the local dir, and the profile is on the app
+    command: ls devpush_prof && ../openrun app profile show e2e && ../openrun app dev-status --format json /devpush_prof
+    stdout:
+      contains:
+        - "app.star"
+        - "E2E profile instruction"
+        - '"profile": "e2e"'
+  devpush0243: # profile: a publish outside the profile's target is refused
+    command: ../openrun app publish --approve /devpush_prof /devpush_elsewhere
+    stderr: "e2e profile publishes apps under /e2e_pub"
+    exit-code: 1
+  devpush0244: # profile: a publish under the target
+    command: ../openrun app publish --approve /devpush_prof /e2e_pub/app1
+    stdout:
+      contains:
+        - "Created app /e2e_pub/app1 from /devpush_prof"
+    exit-code: 0
+  devpush0245: # profile: --profile is for the create
+    command: ../openrun app push --profile e2e ./devpush_prof /devpush_prof
+    stderr: "used with --create"
+    exit-code: 1
+  devpush0246: # from: a new dev app for a published app gets its source, settings and publish path
+    command: ../openrun app delete /devpush_prof && rm -rf devpush_edit && mkdir devpush_edit && ../openrun app push --create --from /e2e_pub/app1 ./devpush_edit /devpush_edit && ls devpush_edit
+    stdout:
+      contains:
+        - "Created dev app /devpush_edit"
+        - "Started from /e2e_pub/app1 (read from this server): wrote"
+        - "Profile e2e"
+        - "Reload ok"
+        - "Published as /e2e_pub/app1"
+        - "app.star"
+      not-contains:
+        - "scaffold file(s)"
+    exit-code: 0
+  devpush0247: # from: a publish of the new dev app updates the app
+    command: echo "<p>edited</p>" > devpush_edit/index.html && ../openrun app push ./devpush_edit /devpush_edit && ../openrun app publish --promote /devpush_edit && curl -su "admin:qwerty" localhost:${MAIN_HTTP_PORT}/e2e_pub/app1/
+    stdout:
+      contains:
+        - "Published app /e2e_pub/app1 from /devpush_edit"
+        - "edited"
+    exit-code: 0
+  devpush0248: # from: a source dir with files is pushed as it is
+    command: ../openrun app delete /devpush_edit && ../openrun app push --create --from /e2e_pub/app1 ./devpush_edit /devpush_edit
+    stdout:
+      contains:
+        - "the source directory is not empty"
+        - "Published as /e2e_pub/app1"
+    exit-code: 0
+  devpush0249: # from: for the create only, and for an app which exists
+    command: ../openrun app push --from /e2e_pub/app1 ./devpush_edit /devpush_edit; ../openrun app push --create --from /e2e_pub/nosuch ./devpush_edit /devpush_edit2
+    stderr:
+      contains:
+        - "used with --create"
+        - "app /e2e_pub/nosuch not found"
+    exit-code: 1
+  devpush0249b: # from: an empty dir is not pushed to a dev app which exists
+    command: rm -rf devpush_empty && mkdir devpush_empty && ../openrun app push --create --from /e2e_pub/app1 ./devpush_empty /devpush_edit; rmdir devpush_empty; ../openrun app push ./devpush_edit /devpush_edit
+    stdout:
+      contains:
+        - "Nothing to push"
+    stderr:
+      contains:
+        - "devpush_empty is empty: --from applies"
+    exit-code: 0
+  devpush0250: # cleanup
+    command: ../openrun app delete /e2e_pub/app1; ../openrun app delete /devpush_edit; rm -rf devpush_edit; ../openrun app delete /devpush_prof; rm -rf devpush_src devpush_named devpush_prof app_src/e2e_pub_app1 app_src/apps.star

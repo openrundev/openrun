@@ -145,6 +145,7 @@ var dynamicSettingKeys = map[string]map[string]bool{
 	"app_builder": {
 		"enabled":                 true,
 		"default_builder_profile": true,
+		"require_profile":         true,
 		"preview_path":            true,
 		"max_sessions":            true,
 		"session_idle_mins":       true,

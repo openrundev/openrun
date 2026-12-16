@@ -419,6 +419,11 @@ type BuilderPublishResponse struct {
 // apps.star, committed to the configured git repo, or (local mode, no
 // git_repo) applied immediately on this instance
 func (s *Server) builderPublish(ctx context.Context, sessionId, publishPath, commitMsg string) (*BuilderPublishResponse, error) {
+	// One publish at a time, with the publishes of pushed dev apps
+	// (PublishApp): the local apps file and the published source dirs are
+	// shared, and a failed publish restores what it found
+	s.devPush.publishMu.Lock()
+	defer s.devPush.publishMu.Unlock()
 	config := s.Config()
 	session, err := s.builderManager.GetSession(ctx, sessionId)
 	if err != nil {
@@ -511,7 +516,7 @@ func (s *Server) builderPublish(ctx context.Context, sessionId, publishPath, com
 		if err := s.enforceAppPerm(ctx, types.PermissionApprove, resolvedPathDomain, ""); err != nil {
 			return nil, err
 		}
-		if err := s.builderPublishLocal(ctx, session, gitCfg, appName, publishPath, resolvedPath, stanza); err != nil {
+		if err := s.builderPublishLocal(ctx, session, gitCfg, appName, publishPath, resolvedPath, stanza, true); err != nil {
 			return nil, err
 		}
 		// Mark the created app as builder-published: the flag gates edit
@@ -1002,9 +1007,11 @@ func (s *Server) builderPublishBaseVersion(ctx context.Context, entry *types.App
 // creates the app, whose initial version is live on create)
 // publishPath is the declared (possibly relative-domain) path used for the
 // apps file declaration; resolvedPath is the expanded path of the app on
-// this instance (permission checks and the forced reload)
+// this instance (permission checks and the forced reload). approve approves
+// the plugin permissions of the source (builder sessions always do; a
+// publish of a pushed dev app only when asked, see PublishApp)
 func (s *Server) builderPublishLocal(ctx context.Context, session *types.BuilderSession,
-	gitCfg types.BuilderGitConfig, appName, publishPath, resolvedPath, stanza string) error {
+	gitCfg types.BuilderGitConfig, appName, publishPath, resolvedPath, stanza string, approve bool) error {
 	// Preflight everything the apply and reload below will enforce BEFORE the
 	// shared apps file or source directory is touched: a denial after the copy
 	// would leave staged changes that a later privileged apply would deploy.
@@ -1026,8 +1033,10 @@ func (s *Server) builderPublishLocal(ctx context.Context, session *types.Builder
 		if err := s.enforceAppPerm(ctx, types.PermissionApply, appPathDomain, owner); err != nil {
 			return err
 		}
-		if err := s.enforceAppPerm(ctx, types.PermissionApprove, appPathDomain, owner); err != nil {
-			return err
+		if approve {
+			if err := s.enforceAppPerm(ctx, types.PermissionApprove, appPathDomain, owner); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -1090,7 +1099,7 @@ func (s *Server) builderPublishLocal(ctx context.Context, session *types.Builder
 	// under OPENRUN_HOME, not caller-named: the apply reads them whatever
 	// the caller's transport (the console's plugin calls are remote)
 	resp, _, err := s.Apply(system.WithDiskSourceAccess(ctx, true), types.Transaction{}, appsFile, resolvedPath, ApplyOptions{
-		DeployOptions: DeployOptions{Approve: true},
+		DeployOptions: DeployOptions{Approve: approve},
 		Reload:        types.AppReloadOptionUpdated,
 	}, nil)
 	if err != nil {
@@ -1104,7 +1113,7 @@ func (s *Server) builderPublishLocal(ctx context.Context, session *types.Builder
 	// created nor reloaded the app, force a reload to load the updated source
 	// and record a version (the edit-session republish does the same)
 	if len(resp.CreateResults) == 0 && len(resp.ReloadResults) == 0 {
-		if _, err = s.ReloadApps(ctx, resolvedPath, DeployOptions{Approve: true, ForceReload: true}, GitRef{}); err != nil {
+		if _, err = s.ReloadApps(ctx, resolvedPath, DeployOptions{Approve: approve, ForceReload: true}, GitRef{}); err != nil {
 			rollback()
 			return err
 		}
@@ -1256,6 +1265,8 @@ func (s *Server) builderPublishGit(ctx context.Context, session *types.BuilderSe
 // mode commits the removal; whether prod deletes the app is the sync
 // entry's policy. Local mode also deletes the local app
 func (s *Server) builderUnpublish(ctx context.Context, sessionId, commitMsg string) (*BuilderPublishResponse, error) {
+	s.devPush.publishMu.Lock() // see builderPublish
+	defer s.devPush.publishMu.Unlock()
 	config := s.Config()
 	session, err := s.builderManager.GetSession(ctx, sessionId)
 	if err != nil {
@@ -1370,7 +1381,13 @@ func copyAppSource(srcDir, destDir string) error {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(filepath.Join(destDir, rel), data, 0644)
+		// The executable bits are kept (an entrypoint script): a git publish
+		// commits them
+		mode := os.FileMode(0644)
+		if info, err := entry.Info(); err == nil {
+			mode |= info.Mode().Perm() & 0111
+		}
+		return os.WriteFile(filepath.Join(destDir, rel), data, mode)
 	})
 }
 

@@ -148,6 +148,8 @@ type Server struct {
 	// appLoads collapses the concurrent loads of an app not in the store
 	// (after an idle stop, a deploy or a restart) into one build: see GetApp
 	appLoads singleflight.Group
+	// devPush holds the push stores and reload records of dev apps (dev_push.go)
+	devPush devPushManager
 	// appLoadHook, when set, runs at the start of each app load (tests)
 	appLoadHook  func(pathDomain types.AppPathDomain)
 	authHandler  *AdminBasicAuth

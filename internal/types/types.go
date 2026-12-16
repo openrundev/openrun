@@ -14,7 +14,9 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -459,6 +461,12 @@ type AppBuilderConfig struct {
 	// used automatically; none at all selects the built-in default
 	// (opencode agent, local publish, publish anywhere)
 	DefaultBuilderProfile string `toml:"default_builder_profile"`
+
+	// RequireProfile makes a [builder_profile.*] entry mandatory: a builder
+	// session, and a dev app which is filled by openrun app push, is created
+	// only with a profile (the built-in default is refused), and openrun
+	// app publish refuses an app without one
+	RequireProfile bool `toml:"require_profile"`
 }
 
 // Defaults applied to empty [builder_git.*] entry fields
@@ -482,13 +490,17 @@ func (c *ServerConfig) ChooseBuilderProfile(choice string) (string, *BuilderProf
 	if choice == "" {
 		switch len(c.BuilderProfile) {
 		case 0:
+			if c.AppBuilder.RequireProfile {
+				return "", nil, fmt.Errorf("a builder profile is required (app_builder.require_profile) and none is configured")
+			}
 			return "", nil, nil // implicit default
 		case 1:
 			for name, profile := range c.BuilderProfile {
 				return name, &profile, nil
 			}
 		}
-		return "", nil, fmt.Errorf("multiple builder profiles are configured, pick one")
+		return "", nil, fmt.Errorf("multiple builder profiles are configured, pick one of: %s",
+			strings.Join(slices.Sorted(maps.Keys(c.BuilderProfile)), ", "))
 	}
 	return c.ResolveBuilderProfile(choice)
 }
@@ -1655,6 +1667,17 @@ type AppMetadata struct {
 	AppliedSyncId         string            `json:"applied_sync_id"`                      // id of the sync entry which last applied to this app, empty for imperative changes
 	CreatedBySyncId       string            `json:"created_by_sync_id,omitempty"`         // id of the sync entry which created this app, empty for imperative/apply creates; used by sync prune
 	BuilderPublished      bool              `json:"builder_published,omitempty,omitzero"` // app was published by the app builder; enables builder edit sessions
+	// ManagedSource marks a dev app whose source dir the server allocated
+	// ($OPENRUN_HOME/app_src/<app id>) and which is filled by the push API:
+	// a dev app created with no source. Push is accepted for these apps only
+	ManagedSource bool `json:"managed_source,omitempty,omitzero"`
+	// BuilderProfile is the [builder_profile.*] entry a managed dev app was
+	// created with (or given at its first publish). Empty is no profile: as
+	// for builder sessions, create time defaulting is not applied later
+	BuilderProfile string `json:"builder_profile,omitempty,omitzero"`
+	// PublishPath is the app path a managed dev app was last published to
+	// (openrun app publish), as declared: a relative domain is kept
+	PublishPath string `json:"publish_path,omitempty,omitzero"`
 }
 
 // AppSettings contains the settings for an app. Settings are not version controlled.

@@ -52,6 +52,9 @@ func (i *servedAppInit) ensure() (served *app.App, status int, msg string) {
 	if i.done {
 		return i.app, 0, ""
 	}
+	if i.server.managedSourceEmpty(i.app) {
+		return nil, http.StatusServiceUnavailable, managedSourceEmptyMsg(i.app)
+	}
 	served, err := i.initApp(i.ctx)
 	if err != nil {
 		if errors.Is(err, ErrDeployInProgress) {

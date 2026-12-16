@@ -25,6 +25,7 @@ import (
 	"github.com/openrundev/openrun/internal/app/appfs"
 	"github.com/openrundev/openrun/internal/bindings"
 	"github.com/openrundev/openrun/internal/container"
+	"github.com/openrundev/openrun/internal/devpush"
 	"github.com/openrundev/openrun/internal/metadata"
 	"github.com/openrundev/openrun/internal/rbac"
 	"github.com/openrundev/openrun/internal/system"
@@ -96,6 +97,19 @@ func (s *Server) CreateApp(ctx context.Context, appPath string,
 		}
 	}
 
+	// A dev app filled by push: its builder profile sets the spec and the
+	// services to bind
+	// From a published app: its settings, and the profile it is published with
+	devFrom, cleanupFrom, err := s.applyDevFrom(ctx, appRequest)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanupFrom()
+	devProfile, err := s.applyDevProfile(ctx, appRequest)
+	if err != nil {
+		return nil, err
+	}
+
 	repoCache, err := NewRepoCache(s)
 	if err != nil {
 		return nil, err
@@ -133,6 +147,22 @@ func (s *Server) CreateApp(ctx context.Context, appPath string,
 	result, err := s.CreateAppTx(ctx, tx, appPath, opts, appRequest, repoCache, deployScope.accounts, prep)
 	if err != nil {
 		return nil, err
+	}
+	if devProfile != nil && devFrom == nil {
+		result.Profile = s.appProfile(appRequest.Profile, devProfile, appRequest.Services)
+	}
+	if devFrom != nil {
+		if result.From, err = devFrom.info(); err != nil {
+			return nil, err
+		}
+		if devProfile != nil {
+			// The instructions are for the app as it is: its spec and the
+			// services it is bound to. Its source stands in for the scaffold
+			fromProfile := *devProfile
+			fromProfile.Spec = string(appRequest.Spec)
+			result.Profile = s.appProfile(appRequest.Profile, &fromProfile, devFrom.services)
+			result.Profile.Files = map[string]string{}
+		}
 	}
 
 	if opts.DryRun {
@@ -242,6 +272,16 @@ func (s *Server) newCreateAppEntry(ctx context.Context, appPath string, appReque
 	appEntry.Domain = appPathDomain.Domain
 	appEntry.SourceUrl = sourceUrl
 	appEntry.IsDev = appRequest.IsDev
+	// A dev app with no source url gets a server allocated source dir, set
+	// once the app id is known (validateCreateSource)
+	if sourceUrl == "" && len(splitSource) > 1 {
+		return nil, types.CreateRequestError("source url has a star base (after #) and no source", http.StatusBadRequest)
+	}
+	appEntry.Metadata.ManagedSource = sourceUrl == "" && appRequest.IsDev
+	if appEntry.Metadata.ManagedSource {
+		appEntry.Metadata.BuilderProfile = appRequest.Profile  // resolved by applyDevProfile
+		appEntry.Metadata.PublishPath = appRequest.PublishPath // set by applyDevFrom
+	}
 	if appRequest.AppAuthn != "" {
 		if err := s.validateAppAuthnType(string(appRequest.AppAuthn)); err != nil {
 			return nil, err
@@ -403,6 +443,19 @@ func (s *Server) validateStaticFromDisk(appEntry *types.AppEntry) error {
 // sources declared in apply files included. Shared by the create
 // transaction and its pre-pass
 func (s *Server) validateCreateSource(ctx context.Context, appEntry *types.AppEntry) error {
+	if appEntry.Metadata.ManagedSource {
+		// A dev app created with no source: the server allocates the source
+		// dir, named by the app id, which the push API fills. No disk
+		// source check: the caller named no path
+		if appEntry.Id == "" {
+			return fmt.Errorf("app with a managed source has no id")
+		}
+		if err := s.validateStaticFromDisk(appEntry); err != nil {
+			return err
+		}
+		appEntry.SourceUrl = managedSourceDir(appEntry.Id)
+		return nil
+	}
 	if appEntry.SourceUrl == "" {
 		// Never resolved against the working directory (filepath.Abs(""))
 		return types.CreateRequestError("source url is required: a git url, a directory on the server, or - for no source",
@@ -432,15 +485,17 @@ func (s *Server) validateCreateSource(ctx context.Context, appEntry *types.AppEn
 
 func (s *Server) createApp(ctx context.Context, tx types.Transaction,
 	appEntry *types.AppEntry, opts DeployOptions, applyInfo *types.CreateAppRequest, repoCache *RepoCache, prep *appPrep) (*types.AppCreateResponse, error) {
-	if err := s.validateCreateSource(ctx, appEntry); err != nil {
-		return nil, err
-	}
-
 	var err error
 	if appEntry.Id == "" {
 		if appEntry.Id, err = newAppID(appEntry.IsDev); err != nil {
 			return nil, err
 		}
+	}
+	if err := s.validateCreateSource(ctx, appEntry); err != nil {
+		return nil, err
+	}
+	if appEntry.Metadata.ManagedSource && opts.Approve {
+		return nil, fmt.Errorf("a dev app created without a source has nothing to approve yet: push the source with --approve, or approve the app after the first push")
 	}
 
 	if appEntry.Metadata.SpecFiles, err = s.specFilesFor(appEntry.Metadata.Spec); err != nil {
@@ -471,6 +526,27 @@ func (s *Server) createApp(ctx context.Context, tx types.Transaction,
 			return nil, err
 		}
 		workEntry = stageAppEntry
+	}
+
+	if appEntry.Metadata.ManagedSource {
+		// Nothing to load or audit until the first push: the source dir is
+		// created empty and the app serves a placeholder
+		if !opts.DryRun {
+			if err := os.MkdirAll(appEntry.SourceUrl, devpush.SourceDirMode); err != nil {
+				return nil, fmt.Errorf("error creating the source dir of the app: %w", err)
+			}
+		}
+		return &types.AppCreateResponse{
+			AppPathDomain:  appEntry.AppPathDomain(),
+			HttpUrl:        s.getAppHttpUrl(appEntry),
+			HttpsUrl:       s.getAppHttpsUrl(appEntry),
+			Auth:           resolveAppAuth(appEntry.Metadata.AuthnType, s.Config()),
+			DryRun:         opts.DryRun,
+			ApproveResults: []types.ApproveResult{},
+			SourceUrl:      appEntry.SourceUrl,
+			ManagedSource:  true,
+			PushCommand:    pushCommandHint(appEntry.AppPathDomain()),
+		}, nil
 	}
 
 	// Load the source into the database: a git source (checked out into the
@@ -693,7 +769,14 @@ func (s *Server) setupApp(ctx context.Context, appEntry *types.AppEntry, tx type
 		_ = sourceFS.Close()
 		return nil, err
 	}
-	return s.newApp(appEntry, sourceFS, bindings)
+	application, err := s.newApp(appEntry, sourceFS, bindings)
+	if err != nil {
+		return nil, err
+	}
+	if appEntry.IsDev {
+		s.wireDevApp(appEntry, sourceFS, application)
+	}
+	return application, nil
 }
 
 // setupAppFromDir builds the app object of a prod app over the source
@@ -1082,7 +1165,10 @@ func (s *Server) authenticateAndServeApp(w http.ResponseWriter, r *http.Request,
 	var mcp *types.MCPConfig
 	if appInit.pending() {
 		var known bool
-		if mcp, known = storedMCPRegion(app, requestPath); !known {
+		// A managed dev app with nothing pushed yet has no MCP region and
+		// is not initialized: the request gets the push hint, after the
+		// app's authentication (see servedAppInit.ensure)
+		if mcp, known = storedMCPRegion(app, requestPath); !known && !s.managedSourceEmpty(app) {
 			// Whether the request is in the MCP region, which has its own
 			// authentication, can not be told from the app metadata
 			var ok bool

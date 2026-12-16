@@ -101,6 +101,11 @@ func appDefToApplyInfo(appDef *starlarkstruct.Struct) (*types.CreateAppRequest, 
 	if err != nil {
 		return nil, err
 	}
+	if source == "" {
+		// A dev app with no source (filled by the push API) is created
+		// imperatively: a declared app names its source
+		return nil, fmt.Errorf("app %s: source is required", path)
+	}
 
 	dev, err := apptype.GetOptionalBoolAttr(appDef, "dev")
 	if err != nil {

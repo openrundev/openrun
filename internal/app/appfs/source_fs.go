@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/andybalholm/brotli"
@@ -66,6 +67,43 @@ type SourceFs struct {
 
 	selfWritesMu sync.Mutex
 	selfWrites   map[string]time.Time // files written by the app itself (WritableSourceFs)
+
+	// generatedHook, when set, is told about every file the app itself
+	// writes into or removes from the source dir (see SetGeneratedHook)
+	generatedHook atomic.Pointer[GeneratedHook]
+}
+
+// GeneratedHook receives the outputs an app generates into its source dir.
+// For a removal, sha is the hex sha256 of the file's last content, empty
+// when it could not be read
+type GeneratedHook func(name string, removed bool, sha string)
+
+// SetGeneratedHook registers the receiver of the app's generated file
+// writes and removals. The source push of managed dev apps keeps its
+// inventory of server outputs from these
+func (f *SourceFs) SetGeneratedHook(hook GeneratedHook) {
+	if hook == nil {
+		f.generatedHook.Store(nil)
+		return
+	}
+	f.generatedHook.Store(&hook)
+}
+
+// RegisterGenerated reports name as an output generated into the source dir
+// by something other than a WritableSourceFs write: an external process
+// which writes its output file itself
+func (f *SourceFs) RegisterGenerated(name string) {
+	if hook := f.generatedHook.Load(); hook != nil {
+		(*hook)(path.Clean(name), false, "")
+	}
+}
+
+// MarkSelfWrite marks name (slash separated, relative to Root) as about to
+// be changed by the server itself, so the dev-mode file watcher does not
+// take the resulting event for a user edit. Used by the source push, which
+// reloads the app once after it has written all the files
+func (f *SourceFs) MarkSelfWrite(name string) {
+	f.recordSelfWrite(name)
 }
 
 // selfWriteWindow is how long a self-written path keeps matching IsSelfWrite.
@@ -128,7 +166,13 @@ func (w *WritableSourceFs) Write(name string, bytes []byte) error {
 	}
 	// Record before writing so the fsnotify event cannot arrive first
 	w.recordSelfWrite(name)
-	return wfs.Write(name, bytes)
+	if err := wfs.Write(name, bytes); err != nil {
+		return err
+	}
+	if hook := w.generatedHook.Load(); hook != nil {
+		(*hook)(path.Clean(name), false, "")
+	}
+	return nil
 }
 
 func (w *WritableSourceFs) Remove(name string) error {
@@ -140,7 +184,21 @@ func (w *WritableSourceFs) Remove(name string) error {
 		return fmt.Errorf("cannot remove file from source fs (not writable mode)")
 	}
 	w.recordSelfWrite(name)
-	return wfs.Remove(name)
+	hook := w.generatedHook.Load()
+	sha := ""
+	if hook != nil {
+		if data, err := wfs.ReadFile(name); err == nil {
+			sum := sha256.Sum256(data)
+			sha = hex.EncodeToString(sum[:])
+		}
+	}
+	if err := wfs.Remove(name); err != nil {
+		return err
+	}
+	if hook != nil {
+		(*hook)(path.Clean(name), true, sha)
+	}
+	return nil
 }
 
 func NewSourceFs(logger *types.Logger, dir string, fs ReadableFS, isDev bool) (*SourceFs, error) {
@@ -160,14 +218,26 @@ func NewSourceFs(logger *types.Logger, dir string, fs ReadableFS, isDev bool) (*
 }
 
 func (f *SourceFs) StaticFiles() []string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
 	return f.staticFiles
 }
 
 func (f *SourceFs) ClearCache() {
+	// A dev app's source dir changes under the app: files added since the
+	// app object was built (a source push fills a dir which was empty then)
+	// have to show up in the static file inventory of the next reload
+	var staticFiles []string
+	if f.isDev {
+		staticFiles = f.ReadableFS.StaticFiles()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	clear(f.nameToHash)
 	clear(f.hashToName)
+	if f.isDev {
+		f.staticFiles = staticFiles
+	}
 }
 
 func (f *SourceFs) Glob(pattern string) ([]string, error) {

@@ -35,6 +35,13 @@ import (
 
 const mcpServerInstructions = `OpenRun is an app deployment platform. Apps deploy from git or local
 sources (a path on the server, not on the client) to a path (like /myapp).
+To develop an app from a local checkout: create_app with dev=true and no
+source_url, then run "openrun app push <sourceDir> <appPath>" in a shell
+after each batch of edits (it uploads the changed files, reloads the app and
+prints the result); dev_status shows reload errors and container logs.
+Such an app can be created with a builder profile (list_profiles, then
+profile on create_app): follow the instructions it returns. It is released
+as a prod app with publish_app, when the user asks for the release.
 A created app is live at once, prod and staging at the same version; later
 reloads land in the staging instance (app.stage.<domain>, stage.<domain> or
 path_cl_stage, per system.stage_at) until promote_apps pushes them to prod. Apps may use services (postgres, redis, ...) through
@@ -329,14 +336,34 @@ type (
 	}
 	mcpCreateAppIn struct {
 		Path      string            `json:"path" jsonschema:"the app path to create, like /myapp"`
-		SourceUrl string            `json:"source_url" jsonschema:"app source: git url, github shorthand like github.com/org/repo/folder, or server-local directory path"`
+		SourceUrl string            `json:"source_url,omitzero" jsonschema:"app source: git url, github shorthand like github.com/org/repo/folder, or server-local directory path. Leave empty together with dev for a dev app filled from a local checkout by openrun app push"`
+		Dev       bool              `json:"dev,omitzero" jsonschema:"create a dev app, which serves its source dir directly and reloads on change. With no source_url the server allocates an empty source dir: run the returned push_command on the machine with the source to upload it, after every batch of edits"`
 		Spec      string            `json:"spec,omitzero" jsonschema:"app spec name, like image or python-streamlit. Empty auto-detects for known frameworks"`
 		Approve   bool              `json:"approve,omitzero" jsonschema:"approve the app's plugin permissions immediately (requires app:approve)"`
 		Params    map[string]string `json:"params,omitzero" jsonschema:"app parameter values"`
 		Auth      string            `json:"auth,omitzero" jsonschema:"the app's login: none (anonymous), system (the admin account), builtin, or an [auth.*]/saml_<name> entry. Default security.app_default_auth_type. The app is reachable as soon as it is created, so set this for an app which must not be anonymous"`
 		GitAuth   string            `json:"git_auth,omitzero" jsonschema:"the [git_auth.*] entry for a private git source"`
 		MCP       string            `json:"mcp,omitzero" jsonschema:"the app's MCP setting: an app with actions serves them as MCP tools at <app>/mcp by default; disable turns all MCP off; actions, /upstream_path or a JSON document as for the --mcp flag"`
+		Profile   string            `json:"profile,omitzero" jsonschema:"with dev and no source_url: the builder profile of the app, a name from list_profiles. The result then carries the profile's instructions and the scaffold files to write into the local source directory"`
+		Services  []string          `json:"services,omitzero" jsonschema:"with profile: the services to bind to the app, out of the ones the profile offers, like postgres/main. Their connection details reach the app as environment variables"`
 		DryRun    bool              `json:"dry_run,omitzero" jsonschema:"preview without applying"`
+	}
+	mcpGetProfileIn struct {
+		Name     string   `json:"name" jsonschema:"the profile name, from list_profiles"`
+		Services []string `json:"services,omitzero" jsonschema:"services bound to the app, to have their environment variables named in the instructions"`
+	}
+	mcpPublishAppIn struct {
+		Path        string `json:"path" jsonschema:"the dev app to publish, like /myapp_dev"`
+		PublishPath string `json:"publish_path,omitzero" jsonschema:"the prod app path, like /myapp or example.com:/. Needed for the first publish; later publishes go to the same path"`
+		Profile     string `json:"profile,omitzero" jsonschema:"gives a builder profile to a dev app which was created without one"`
+		Approve     bool   `json:"approve,omitzero" jsonschema:"local publish: approve the plugin permissions the source asks for (requires app:approve). Only when the user agreed to the list"`
+		Promote     bool   `json:"promote,omitzero" jsonschema:"local publish: promote the update from staging to prod (requires app:promote)"`
+		Sync        bool   `json:"sync,omitzero" jsonschema:"git publish: run the sync entry which deploys the repo now, instead of waiting for its schedule (requires sync:run)"`
+		Message     string `json:"message,omitzero" jsonschema:"git publish: the commit message"`
+	}
+	mcpDevStatusIn struct {
+		Path string `json:"path" jsonschema:"the dev app path, like /myapp or example.com:/myapp"`
+		Logs int    `json:"logs,omitzero" jsonschema:"number of trailing container log lines to include, 0 for none"`
 	}
 	mcpDeleteAppsIn struct {
 		PathGlob string `json:"path_glob" jsonschema:"app path glob to delete"`
@@ -698,14 +725,20 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 
 	addMCPTool(s, srv, API_CREATE_APP,
 		func(ctx context.Context, in mcpCreateAppIn) (any, error) {
+			if in.SourceUrl == "" && !in.Dev {
+				return nil, types.CreateRequestError("source_url is required unless dev is set", http.StatusBadRequest)
+			}
 			req := &types.CreateAppRequest{
 				Path:        in.Path,
 				SourceUrl:   in.SourceUrl,
+				IsDev:       in.Dev,
 				Spec:        types.AppSpec(in.Spec),
 				ParamValues: in.Params,
 				AppAuthn:    types.AppAuthnType(in.Auth),
 				GitAuthName: in.GitAuth,
 				MCP:         in.MCP,
+				Profile:     in.Profile,
+				Services:    in.Services,
 			}
 			if in.MCP != "" {
 				doc, err := types.ParseMCPValue(in.MCP)
@@ -715,6 +748,27 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 				req.MCP = doc
 			}
 			return s.CreateApp(ctx, in.Path, DeployOptions{Approve: in.Approve, DryRun: in.DryRun}, req)
+		})
+
+	addMCPTool(s, srv, API_DEV_STATUS,
+		func(ctx context.Context, in mcpDevStatusIn) (any, error) {
+			return s.DevStatus(ctx, in.Path, in.Logs)
+		})
+
+	addMCPTool(s, srv, API_PUBLISH_APP,
+		func(ctx context.Context, in mcpPublishAppIn) (any, error) {
+			return s.PublishApp(ctx, &types.PublishAppRequest{Path: in.Path, PublishPath: in.PublishPath, Profile: in.Profile,
+				Approve: in.Approve, Promote: in.Promote, Sync: in.Sync, Message: in.Message})
+		})
+
+	addMCPTool(s, srv, API_LIST_PROFILES,
+		func(ctx context.Context, in struct{}) (any, error) {
+			return s.ListAppProfiles(ctx)
+		})
+
+	addMCPTool(s, srv, API_GET_PROFILE,
+		func(ctx context.Context, in mcpGetProfileIn) (any, error) {
+			return s.GetAppProfile(ctx, in.Name, in.Services)
 		})
 
 	addMCPTool(s, srv, API_DELETE_APPS,

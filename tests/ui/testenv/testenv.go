@@ -42,6 +42,9 @@ type Options struct {
 	SecurityExtra string
 	SystemExtra   string
 	ExtraConfig   string
+	// ContainerCommand is the [system] container_command: containers are
+	// disabled when it is empty
+	ContainerCommand string
 }
 
 const AdminPass = "qwerty" // matches the bcrypt hash in the generated config
@@ -81,6 +84,10 @@ func Start(port int, opts Options) (*Env, error) {
 	if opts.HTTPSPort > 0 {
 		httpsPort = opts.HTTPSPort
 	}
+	containerCommand := opts.ContainerCommand
+	if containerCommand == "" {
+		containerCommand = "disable"
+	}
 	config := fmt.Sprintf(`[security]
 admin_password_bcrypt = "$2a$10$PMaPsOVMBfKuDG04RsqJbeKIOJjlYi1Ie1KQbPCZRQx38bqYfernm"
 %s
@@ -92,12 +99,12 @@ port = %d
 port = %d
 
 [system]
-container_command = "disable"
+container_command = "%s"
 stale_container_cleanup_interval_mins = 0
 %s
 
 %s
-`, opts.SecurityExtra, port, httpsPort, opts.SystemExtra, opts.ExtraConfig)
+`, opts.SecurityExtra, port, httpsPort, containerCommand, opts.SystemExtra, opts.ExtraConfig)
 	if err := os.WriteFile(filepath.Join(env.HomeDir, "openrun.toml"), []byte(config), 0600); err != nil {
 		cleanupHome()
 		return nil, err

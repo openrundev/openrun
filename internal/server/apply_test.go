@@ -1687,7 +1687,7 @@ func TestBuilderPublishLocalPreflight(t *testing.T) {
 	// A user without app:apply on the path is denied on the first check,
 	// before any file is written
 	err := server.builderPublishLocal(rbacEnforcedCtx(ctx, "nobody"), session, gitCfg,
-		"allowed2", "/apps/allowed2", "/apps/allowed2", "app(\"/apps/allowed2\", \"src\")\n")
+		"allowed2", "/apps/allowed2", "/apps/allowed2", "app(\"/apps/allowed2\", \"src\")\n", true)
 	if err == nil || !strings.Contains(err.Error(), string(types.PermissionApply)) {
 		t.Fatalf("expected app:apply denial, got %v", err)
 	}
@@ -1698,7 +1698,7 @@ func TestBuilderPublishLocalPreflight(t *testing.T) {
 	// The harness "creator" grant holds app:apply but not app:approve: the
 	// approving apply is denied by the preflight, before any file is written
 	err = server.builderPublishLocal(rbacEnforcedCtx(ctx, "creator"), session, gitCfg,
-		"allowed2", "/apps/allowed2", "/apps/allowed2", "app(\"/apps/allowed2\", \"src\")\n")
+		"allowed2", "/apps/allowed2", "/apps/allowed2", "app(\"/apps/allowed2\", \"src\")\n", true)
 	if err == nil || !strings.Contains(err.Error(), string(types.PermissionApprove)) {
 		t.Fatalf("expected app:approve denial, got %v", err)
 	}
@@ -1711,7 +1711,7 @@ func TestBuilderPublishLocalPreflight(t *testing.T) {
 	// the permission preflight passes and files are staged (promotion is a
 	// separate console step)
 	err = server.builderPublishLocal(rbacEnforcedCtx(ctx, "publisher"), session, gitCfg,
-		"allowed2", "/apps/allowed2", "/apps/allowed2", "app(\"/apps/allowed2\", \"src\")\n")
+		"allowed2", "/apps/allowed2", "/apps/allowed2", "app(\"/apps/allowed2\", \"src\")\n", true)
 	if err != nil && strings.Contains(err.Error(), "unauthorized") {
 		t.Fatalf("staging-first publish must not need app:promote, got %v", err)
 	}

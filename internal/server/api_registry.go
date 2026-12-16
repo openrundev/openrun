@@ -29,6 +29,13 @@ const (
 	API_LIST_APPS            API_NAME = "list_apps"
 	API_GET_APP              API_NAME = "get_app"
 	API_CREATE_APP           API_NAME = "create_app"
+	API_PUSH_PLAN            API_NAME = "push_plan"
+	API_PUSH_APP             API_NAME = "push_app"
+	API_PUSH_FILE            API_NAME = "push_file"
+	API_DEV_STATUS           API_NAME = "dev_status"
+	API_PUBLISH_APP          API_NAME = "publish_app"
+	API_LIST_PROFILES        API_NAME = "list_profiles"
+	API_GET_PROFILE          API_NAME = "get_profile"
 	API_DELETE_APPS          API_NAME = "delete_apps"
 	API_APPROVE_APPS         API_NAME = "approve_apps"
 	API_RELOAD_APPS          API_NAME = "reload_apps"
@@ -201,9 +208,31 @@ func init() {
 		API_GET_APP: {Description: "Get one app's details by path",
 			Scope: types.PermissionRead, ReadOnly: true,
 			Method: http.MethodGet, Path: "/app", ApiFunc: (*Handler).getApp},
-		API_CREATE_APP: {Description: "Create a new app from a source url at the given path. The app is live at its path as soon as it is created, with its staging instance at the same version (later reloads land in staging until promote_apps). Its login is the auth value, default security.app_default_auth_type (none unless configured): set auth to protect a new app",
+		API_CREATE_APP: {Description: "Create a new app from a source url at the given path. The app is live at its path as soon as it is created, with its staging instance at the same version (later reloads land in staging until promote_apps). Its login is the auth value, default security.app_default_auth_type (none unless configured): set auth to protect a new app. " +
+			"To develop an app from a local checkout, set dev and leave source_url empty: the server allocates an empty source dir, which the openrun CLI on the developer's machine fills with `openrun app push <sourceDir> <appPath>` (every push reloads the app and prints the result); dev_status then reports reload errors and container logs. Such an app can be given a builder profile (list_profiles): the result then has the profile's instructions and scaffold files. It is released as a prod app with publish_app",
 			Scope:  types.PermissionCreate,
 			Method: http.MethodPost, Path: "/app", ApiFunc: (*Handler).createApp},
+		API_PUSH_PLAN: {MCPExcluded: "part of the source push, which uploads files: use the openrun app push CLI command",
+			Scope:  types.PermissionUpdate,
+			Method: http.MethodPost, Path: "/app/push/plan", ApiFunc: (*Handler).pushPlan, MaxBodyBytes: maxPushManifestBytes},
+		API_PUSH_APP: {MCPExcluded: "uploads files: use the openrun app push CLI command",
+			Scope:  types.PermissionUpdate,
+			Method: http.MethodPost, Path: "/app/push", ApiFunc: (*Handler).pushApp, MaxBodyBytes: maxPushUploadBytes},
+		API_PUSH_FILE: {MCPExcluded: "part of the source push: use the openrun app push CLI command",
+			Scope: types.PermissionUpdate, ReadOnly: true,
+			Method: http.MethodGet, Path: "/app/push/file", ApiFunc: (*Handler).pushFile},
+		API_DEV_STATUS: {Description: "Get the dev status of a dev app: the result of its last reload with the error text (which includes the image build output for a failed build), plugin permissions waiting for approval, and the state of its container with the last log lines (set logs). For an app created with dev and no source_url it also reports the push state; `openrun app push` prints the same after each push",
+			Scope: types.PermissionReadDetail, ReadOnly: true,
+			Method: http.MethodGet, Path: "/app/dev_status", ApiFunc: (*Handler).devStatus},
+		API_PUBLISH_APP: {Description: "Release a dev app which is filled by `openrun app push` as a prod app, from the source the server has for it (push first; nothing is uploaded here). publish_path is the prod app path, needed the first time. Without a git target (no profile, or a profile with publish_to local) the app is created or updated on this server: the first publish is live, a later one lands on its staging app and promote makes it live; approve approves the plugin permissions the source asks for, and without it a publish which needs approval is refused with the list. With a git target (profile with publish_to git) the source and the app declaration are committed to the repo, and a sync entry deploys them: sync runs that entry now. Do not publish, approve or promote unless the user asked for the release",
+			Scope: types.PermissionUpdate, Destructive: true, // creates or updates a prod app: an apply, a promote, a git push, a sync run
+			Method: http.MethodPost, Path: "/app/publish", ApiFunc: (*Handler).publishApp, RunVersionCleanup: true},
+		API_LIST_PROFILES: {Description: "List the builder profiles an app developed from a local checkout can be created with (create_app with dev and profile). A profile sets the app spec, offers services to bind, carries instructions for writing the app and decides where the app is published. required tells whether a dev app needs one",
+			Scope: types.PermissionBuilderList, ReadOnly: true,
+			Method: http.MethodGet, Path: "/app_profiles", ApiFunc: (*Handler).listAppProfiles},
+		API_GET_PROFILE: {Description: "Get one builder profile with its instructions for writing the app (follow them; with replace_guide they stand in place of the general app authoring guidance) and the scaffold files of its spec, to be written into the local source directory before the first push",
+			Scope: types.PermissionBuilderList, ReadOnly: true,
+			Method: http.MethodGet, Path: "/app_profile", ApiFunc: (*Handler).getAppProfile},
 		API_DELETE_APPS: {Description: "Delete the apps matching a path glob",
 			Scope: types.PermissionDelete, Destructive: true,
 			Method: http.MethodDelete, Path: "/app", ApiFunc: (*Handler).deleteApps, RunVersionCleanup: true},

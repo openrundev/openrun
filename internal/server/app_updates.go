@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	apppkg "github.com/openrundev/openrun/internal/app"
 	"github.com/openrundev/openrun/internal/container"
@@ -198,7 +199,15 @@ func (s *Server) prepareInstance(ctx context.Context, application *apppkg.App, v
 }
 
 func (s *Server) reloadInstanceOpts(ctx context.Context, application *apppkg.App, dryRun bool, opts apppkg.ReloadOptions) error {
-	_, err := application.Reload(ctx, true, true, types.DryRun(dryRun), opts)
+	start := time.Now()
+	reloaded, err := application.Reload(ctx, true, true, types.DryRun(dryRun), opts)
+	// A reload which did nothing (a newer one has loaded the source) is not
+	// recorded: the result of that newer reload stays
+	if !dryRun && (reloaded || err != nil) && (!opts.Prepare || err != nil) {
+		// A prepare pass is followed by the reload itself, which is the one
+		// recorded, unless the prepare fails and ends the operation
+		application.RecordReload(apppkg.ReloadTriggerManual, start, err) // dev apps: shown by dev status
+	}
 	if err == nil {
 		return nil
 	}

@@ -13,6 +13,7 @@ Complete guides for configuring OpenRun as a self-hosted web app platform on you
 {{< cards >}}
 {{< card link="personal" title="Self-Hosted Web Apps on a VPS" subtitle="Deploy personal web apps on a Linux VPS with GitOps and automatic TLS" icon="sparkles">}}
 {{< card link="team" title="Self-Hosted Internal Tools" subtitle="Deploy team applications with SSO, RBAC, auditing and private infrastructure controls" icon="shield-check">}}
+{{< card link="agentgitops" title="Agent-Built Apps with GitOps" subtitle="Team members build web apps with their coding agent on a shared server and release them through git" icon="code">}}
 {{< card link="apprbac" title="Self-Hosted RBAC for Web Apps" subtitle="Enable RBAC for apps, with custom permissions passed to apps through HTTP headers" icon="lock-closed">}}
 {{< card link="sqliteapps" title="SQLite Web App Hosting" subtitle="Deploy SQLite apps with persistent volumes, staged updates and automatic S3 backups" icon="database_plain">}}
 {{< card link="jenkins-rundeck-alternative" title="Jenkins and Rundeck Alternative for Ops Tools" subtitle="Ops tools as actions kept in git: a web form, a CLI command and an MCP tool for AI agents, with RBAC, confirmation and audit" icon="terminal">}}
