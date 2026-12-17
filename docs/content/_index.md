@@ -1,12 +1,21 @@
 ---
-title: "OpenRun - Open-Source Self-Hosted PaaS and GitOps Platform"
+title: "OpenRun - Self-Hosted Internal Tools Platform | Retool Alternative"
 layout: hextra-home
-description: "Open-source, self-hosted PaaS for deploying web apps and internal tools to your own server or Kubernetes. GitOps deployments with SSO, RBAC, audit logs, TLS, secrets and scale-to-zero."
+description: "Open-source, self-hosted platform for enterprise internal tools. A Retool, Replit and Lovable alternative with SSO, RBAC, audit logs and GitOps deployment."
 keywords:
   [
+    "enterprise internal tools",
+    "internal tools platform",
+    "self-hosted internal tools",
+    "Retool alternative",
+    "open source Retool alternative",
+    "self-hosted Retool alternative",
+    "Replit alternative",
+    "Lovable alternative",
+    "self-hosted Lovable alternative",
+    "deploy AI generated apps",
     "GitOps",
     "self-hosted GitOps platform",
-    "internal tools platform",
     "self-hosted PaaS",
     "self-hosted PaaS alternative",
     "deploy web apps",
@@ -52,12 +61,12 @@ cascade:
 </style>
 
 <div class="hx:mb-4">
-<h1 id="hero-headline" class="not-prose hx:text-4xl hx:font-bold hx:leading-none hx:tracking-tighter hx:md:text-5xl hx:py-2"><span class="hx:bg-clip-text hx:text-transparent hx:bg-gradient-to-r hx:from-gray-900 hx:to-gray-600 hx:dark:from-gray-100 hx:dark:to-gray-400">Self-Hosted GitOps Platform for</span><span class="ww-sr">&nbsp;Docker and Kubernetes</span> <span id="word-wheel" class="word-wheel" aria-hidden="true"><span class="ww-word ww-m2">Hypermedia apps</span><span class="ww-word ww-m1">automation scripts</span><span class="ww-word ww-c">Docker and Kubernetes</span><span class="ww-word ww-p1">internal tools</span><span class="ww-word ww-p2">Streamlit apps</span></span></h1>
+<h1 id="hero-headline" class="not-prose hx:text-4xl hx:font-bold hx:leading-none hx:tracking-tighter hx:md:text-5xl hx:py-2"><span class="hx:bg-clip-text hx:text-transparent hx:bg-gradient-to-r hx:from-gray-900 hx:to-gray-600 hx:dark:from-gray-100 hx:dark:to-gray-400">Self-Hosted Platform for Enterprise</span><span class="ww-sr">&nbsp;Internal Tools</span> <span id="word-wheel" class="word-wheel" aria-hidden="true"><span class="ww-word ww-m2">Streamlit apps</span><span class="ww-word ww-m1">FastAPI apps</span><span class="ww-word ww-c">internal tools</span><span class="ww-word ww-p1">AI generated apps</span><span class="ww-word ww-p2">admin panels</span></span></h1>
 </div>
 
 <div class="hx:mb-6">
 {{< hextra/hero-subtitle >}}
-  Open-source, self-hosted GitOps platform for deploying web apps and internal tools to Docker or Kubernetes.&nbsp;<br class="hx:sm:block hx:hidden"/>Declarative deployments, SSO, RBAC, TLS, secrets, staged releases, and scale-to-zero.
+  Open-source platform for deploying internal tools on your own servers or Kubernetes.&nbsp;<br class="hx:sm:block hx:hidden"/>A self-hosted alternative to Retool, Replit and Lovable, with SSO, RBAC, audit logs and GitOps.
 {{< /hextra/hero-subtitle >}}
 </div>
 
@@ -66,14 +75,19 @@ cascade:
 {{< demo-button >}}
 </div>
 
-<div class="hx:mt-8 hx:mb-8 hx:max-w-4xl">
-<h2 class="hx:text-2xl hx:font-bold hx:tracking-tight">True GitOps, Not Just Git Push</h2>
-<p class="hx:mt-2 hx:text-gray-600 hx:dark:text-gray-400">Most tools only update app code from Git; creating and configuring apps still needs a UI or CLI. With OpenRun, apps are created, configured and promoted by editing one declarative config file in Git, with staged deployments and atomic updates. See how this differs from <a href="{{< ref "compare/coolify-caprover-kamal" >}}" class="hx:underline" style="color: #00A200;">Coolify, CapRover, Kamal and Dokku</a>.</p>
+<div class="hx:mt-8 hx:mb-6 hx:max-w-4xl">
+<h2 class="hx:text-2xl hx:font-bold hx:tracking-tight">Open-Source Retool Alternative</h2>
+<p class="hx:mt-2 hx:text-gray-600 hx:dark:text-gray-400">Internal tools are regular code in Git, not screens locked in a low-code editor. Write them with any AI coding tool, in any framework. Every app gets OAuth, OIDC or SAML single sign-on, RBAC and audit logs, with no per-seat pricing. Compare with <a href="{{< ref "compare/retool-appsmith-budibase" >}}" class="hx:underline" style="color: #00A200;">Retool, Appsmith and Budibase</a>.</p>
 </div>
 
 <div class="hx:mt-6 hx:mb-6 hx:max-w-4xl">
-<h2 class="hx:text-2xl hx:font-bold hx:tracking-tight">Built for Internal Tools and Team Web Apps</h2>
-<p class="hx:mt-2 hx:text-gray-600 hx:dark:text-gray-400">An open-source, self-hosted internal tools platform: every app gets OAuth/OIDC/SAML single sign-on, RBAC and audit logs, not just the admin console. Deploy web apps, dashboards and <a href="{{< ref "docs/use-cases/jenkins-rundeck-alternative" >}}" class="hx:underline" style="color: #00A200;">ops automation scripts</a> on your own server or inside your VPC. Start on a single server with Docker or Podman, move to Kubernetes with the same config. Compare with <a href="{{< ref "compare/cloud-run-app-runner" >}}" class="hx:underline" style="color: #00A200;">Cloud Run and App Runner</a>, <a href="{{< ref "compare/retool-appsmith-budibase" >}}" class="hx:underline" style="color: #00A200;">Retool</a> or <a href="{{< ref "compare/diy-kubernetes" >}}" class="hx:underline" style="color: #00A200;">DIY Kubernetes</a>.</p>
+<h2 class="hx:text-2xl hx:font-bold hx:tracking-tight">Self-Hosted Replit and Lovable Alternative</h2>
+<p class="hx:mt-2 hx:text-gray-600 hx:dark:text-gray-400">AI-built apps run inside your network, behind your identity provider. Build with Claude Code, Cursor, Codex or the built-in <a href="{{< ref "docs/appbuilder" >}}" class="hx:underline" style="color: #00A200;">AI App Builder</a>, using your own model provider. No credit-based billing. Compare with <a href="{{< ref "compare/replit-lovable" >}}" class="hx:underline" style="color: #00A200;">Replit and Lovable</a>.</p>
+</div>
+
+<div class="hx:mt-6 hx:mb-6 hx:max-w-4xl">
+<h2 class="hx:text-2xl hx:font-bold hx:tracking-tight">GitOps for Every Internal Tool</h2>
+<p class="hx:mt-2 hx:text-gray-600 hx:dark:text-gray-400">Every app is reproducible from Git, no manual setup. Apps are created, configured and promoted from one declarative config file in Git, with staged deployments and atomic updates. Start on a single server with Docker or Podman, move to Kubernetes with the same config. Also replaces <a href="{{< ref "docs/use-cases/jenkins-rundeck-alternative" >}}" class="hx:underline" style="color: #00A200;">Jenkins and Rundeck</a> for ops automation scripts.</p>
 </div>
 
 <div class="home-diagram">
@@ -84,9 +98,9 @@ cascade:
 
 {{< hextra/feature-grid >}}
 
-<!-- prettier-ignore --> {{< hextra/feature-card title="What is OpenRun?" icon="information-circle" subtitle="<br>OpenRun is an open-source, self-hosted GitOps platform for deploying web apps and internal tools. Run the single binary on a node with Docker/Podman, or deploy apps onto a Kubernetes cluster with the same declarative config.<br><br>OpenRun adds the authentication, authorization and auditing features required by teams. Code-first internal tools get the platform capabilities usually found in enterprise low-code tools like <a href='/compare/retool-appsmith-budibase/'>Retool</a>." class="openrun-feature-card openrun-feature-card-dark" >}}
+<!-- prettier-ignore --> {{< hextra/feature-card title="What is OpenRun?" icon="information-circle" subtitle="<br>OpenRun is an open-source, self-hosted platform for enterprise internal tools. Run the single binary on a node with Docker/Podman, or deploy apps onto a Kubernetes cluster with the same declarative config.<br><br>Every app gets authentication, authorization and audit logs. OpenRun is a code-first alternative to <a href='/compare/retool-appsmith-budibase/'>Retool</a>, and a self-hosted alternative to <a href='/compare/replit-lovable/'>Replit and Lovable</a>." class="openrun-feature-card openrun-feature-card-dark" >}}
 
-<!-- prettier-ignore --> {{< hextra/feature-card title="Motivation" icon="flag" subtitle="<br>OpenRun is built with these goals:<br><br>➣ True GitOps: create and configure apps through Git, not just update code<br>➣ Start on single-node, scale to Kubernetes if needed<br>➣ Make auth and RBAC easy for internal tools<br>➣ Easy SAML support without paying the SSO tax<br>➣ Run thousands of apps - zero idle resource usage" class="openrun-feature-card openrun-feature-card-dark" >}}
+<!-- prettier-ignore --> {{< hextra/feature-card title="Motivation" icon="flag" subtitle="<br>OpenRun is built with these goals:<br><br>➣ Internal tools as code in Git, with no vendor lock-in<br>➣ SSO, RBAC and audit logs for every app<br>➣ SAML support without paying the SSO tax<br>➣ Apps and data stay inside your network<br>➣ True GitOps: create and configure apps through Git<br>➣ Start on single-node, scale to Kubernetes if needed<br>➣ Run thousands of apps - zero idle resource usage" class="openrun-feature-card openrun-feature-card-dark" >}}
 
 <!-- prettier-ignore --> {{< hextra/feature-card title="OpenRun Features" icon="light-bulb" subtitle="<br>Some of the unique features of OpenRun are:<br>➣ Create and manage apps <a href='/docs/applications/overview/#declarative-app-management'>declaratively</a><br>➣ Easily upgrade from single-node to <a href='/docs/container/kubernetes/'>K8S</a><br>➣ <a href='/docs/applications/routing/'>Domain based or path based routing</a>, with <a href='/docs/configuration/networking/#enable-automatic-signed-certificate'>auto-TLS</a><br>➣ <a href='/docs/configuration/authentication/'>OAuth/OpenID/SAML/Cert auth</a>, with <a href='/docs/configuration/rbac/'>RBAC</a><br>➣ <a href='/docs/container/config/'>Scales idle apps down to zero</a><br>➣ <a href='/docs/applications/lifecycle/#staging-apps'>Staged deployment</a>, for code and config changes<br>➣ <a href='/docs/applications/overview/#glob-pattern'>Atomic (all or nothing) updates</a> across apps<br>➣ Managed SQLite + <a href='/docs/applications/litestream/'>Litestream replication to S3</a><br>➣ <a href='/docs/container/overview/#sidecar-containers'>Sidecar containers</a>, <a href='/docs/applications/jobs/'>scheduled jobs and deploy hooks</a><br>➣ <a href='/docs/applications/mcp/'>Apps</a> and <a href='/docs/actions/#mcp-tools'>actions</a> served as MCP tools, with a <a href='/docs/configuration/remoteaccess/'>remote CLI and API</a>" class="openrun-feature-card openrun-feature-card-dark" >}}
 
@@ -160,7 +174,7 @@ app(path=<span style="color: #22863a;">&quot;fasthtml.:&quot;</span>, source=<sp
 (function () {
     const wheel = document.getElementById('word-wheel');
     if (!wheel) return;
-    const words = ['internal tools', 'AI generated apps', 'Hypermedia apps', 'operational tools', 'runbook automation', 'Streamlit apps', 'FastAPI apps', 'Gradio apps', 'FastHTML apps', 'NiceGUI apps'];
+    const words = ['internal tools', 'AI generated apps', 'admin panels', 'dashboards', 'operational tools', 'runbook automation', 'Streamlit apps', 'FastAPI apps'];
     const posCls = ['ww-m2', 'ww-m1', 'ww-c', 'ww-p1', 'ww-p2'];
     const spans = Array.from(wheel.children);
     const measure = document.createElement('span');

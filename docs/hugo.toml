@@ -1,6 +1,6 @@
 baseURL = "https://openrun.dev/"
 languageCode = "en-us"
-title = "OpenRun - Self-Hosted GitOps Platform for Docker and Kubernetes"
+title = "OpenRun - Self-Hosted Internal Tools Platform for Enterprises"
 canonifyURLs = false
 relativeURLs = false
 pluralizeListTitles = false
@@ -29,10 +29,10 @@ noClasses = false
 
 # Default Page Parameters
 [params]
-title = "OpenRun - Self-Hosted GitOps Platform for Docker and Kubernetes"
+title = "OpenRun - Self-Hosted Internal Tools Platform for Enterprises"
 # Short suffix used in <title> of inner pages instead of the full site title
 titleSuffix = "OpenRun"
-description = "Open-source, self-hosted GitOps platform for deploying web apps and internal tools to Docker or Kubernetes. A self-hosted PaaS alternative with SSO, RBAC and scale-to-zero."
+description = "Open-source, self-hosted platform for enterprise internal tools. A Retool, Replit and Lovable alternative with SSO, RBAC, audit logs and GitOps deployment."
 
 [params.navbar]
 displayTitle = false

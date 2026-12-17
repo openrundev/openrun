@@ -225,7 +225,7 @@ Only the config the console manages can be set dynamically, since `config:update
 | entries  |               | `git_auth`, `auth`, `saml`, `secret`, `builder_agent`, `builder_profile`, `builder_git` |
 | settings | `security`    | `app_default_auth_type`, `default_git_auth` |
 | settings | `system`      | `default_domain`, `stage_at`, `list_apps_title`, `show_hosted_with` |
-| settings | `api`         | `external_url`, `access_token_ttl`, `refresh_token_ttl`, `grant_max_ttl`, `federated_identity_ttl`, `pat_default_ttl`, `rest.enable`, `rest.auth`, `rest.enable_apis`, `rest.disable_apis`, `mcp.enable`, `mcp.auth`, `mcp.enable_apis`, `mcp.disable_apis`, `mcp.skip_destructive_confirm`, `app_mcp.enable`, `app_mcp.allowed_auth`, `app_mcp.max_tools`, `app_mcp.list_ttl` |
+| settings | `api`         | `external_url`, `access_token_ttl`, `refresh_token_ttl`, `grant_max_ttl`, `federated_identity_ttl`, `pat_default_ttl`, `rest.enable`, `rest.auth`, `rest.enable_apis`, `rest.disable_apis`, `mcp.enable`, `mcp.auth`, `mcp.enable_apis`, `mcp.disable_apis`, `mcp.destructive_confirm`, `mcp.skip_destructive_confirm`, `app_mcp.enable`, `app_mcp.allowed_auth`, `app_mcp.max_tools`, `app_mcp.list_ttl` |
 | settings | `app_builder` | `enabled`, `default_builder_profile`, `require_profile`, `preview_path`, `max_sessions`, `session_idle_mins`, `system_prompt` |
 | settings | `app_config`, `node_config` | any key |
 

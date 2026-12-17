@@ -1,12 +1,12 @@
 ---
 title: Docs
-description: "Documentation for running OpenRun as a self-hosted PaaS alternative on a VPS, private server or Kubernetes cluster."
-summary: "Deploy self-hosted web apps on a VPS or Kubernetes with GitOps, RBAC and SSO."
+description: "Documentation for OpenRun, the open-source, self-hosted platform for enterprise internal tools. Deploy on a private server or Kubernetes with SSO, RBAC and GitOps."
+summary: "Deploy internal tools on your own server or Kubernetes with GitOps, RBAC and SSO."
 sidebar:
   open: true
 ---
 
-OpenRun is an Apache-2.0 licensed, self-hosted PaaS alternative for declarative web app deployment. Run it on a VPS or private server using Docker/Podman, or deploy it to a Kubernetes cluster.
+OpenRun is an Apache-2.0 licensed, self-hosted platform for deploying enterprise internal tools. It is a code-first alternative to [Retool]({{< ref "compare/retool-appsmith-budibase" >}}) and a self-hosted alternative to [Replit and Lovable]({{< ref "compare/replit-lovable" >}}). Run it on a private server using Docker/Podman, or deploy it to a Kubernetes cluster.
 
 {{< cards >}}
 {{< card link="quickstart" title="Quick Start" subtitle="Install OpenRun, deploy an application and learn the core promotion workflow safely"  icon="pencil" >}}
