@@ -136,6 +136,7 @@ var dynamicSettingKeys = map[string]map[string]bool{
 		"mcp.auth":                     true,
 		"mcp.enable_apis":              true,
 		"mcp.disable_apis":             true,
+		"mcp.destructive_confirm":      true,
 		"mcp.skip_destructive_confirm": true,
 		"app_mcp.enable":               true,
 		"app_mcp.allowed_auth":         true,

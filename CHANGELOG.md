@@ -7,6 +7,10 @@ This project uses a date based versioning system for tip releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- `api.mcp.destructive_confirm` can now be set through a dynamic config update. It was documented as a dynamic setting, but only the deprecated `mcp.skip_destructive_confirm` was accepted.
+
 ## [v1.2612.141] - 2026-12-14
 
 ### Security
