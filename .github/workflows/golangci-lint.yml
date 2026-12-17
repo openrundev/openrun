@@ -8,12 +8,14 @@ on:
     paths-ignore:
       - "docs/**"
       - "ui/**"
+      - "README.md"
       # changelog only commits, every release makes one
       - "CHANGELOG*.md"
   pull_request:
     paths-ignore:
       - "docs/**"
       - "ui/**"
+      - "README.md"
       # changelog only commits, every release makes one
       - "CHANGELOG*.md"
   workflow_call:

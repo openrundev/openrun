@@ -8,6 +8,7 @@ on:
     paths-ignore:
       - "docs/**"
       - "ui/**"
+      - "README.md"
       # changelog only commits, every release makes one
       - "CHANGELOG*.md"
   merge_group:
