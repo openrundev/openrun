@@ -56,6 +56,10 @@ const (
 	samlUser    = "alice"
 	samlPass    = "alice-password"
 	samlEmail   = "alice@example.com"
+	// relayProvider is the OIDC entry whose redirect URI is the sign-in
+	// relay (idp_redirect_url), relayPrefix its state_prefix
+	relayProvider = "oidc_relay"
+	relayPrefix   = "authflow." + relayProvider + "."
 )
 
 var (
@@ -64,6 +68,7 @@ var (
 	skipMsg   string
 	oidc      *mockoidc.MockOIDC
 	idpURL    string // the SAML IdP base url
+	relay     *signInRelay
 	serverURL = fmt.Sprintf("https://localhost:%d", httpsPort)
 	loginURL  = fmt.Sprintf("https://%s:%d", loginDomain, httpsPort)
 	// insecure talks to the test server's self-signed listener
@@ -78,6 +83,50 @@ func TestMain(m *testing.M) {
 		code = 1
 	}
 	os.Exit(code)
+}
+
+// signInRelay is the shared sign-in host of openrundev/openrun#136: the one
+// redirect URI of an identity provider app used by several openrun servers.
+// It forwards the browser, with the query unchanged, to the callback
+// endpoint of the server and provider the prefix of the state names, from
+// a fixed list
+type signInRelay struct {
+	url    string            // the redirect URI registered at the identity provider
+	routes map[string]string // state prefix to callback endpoint
+	mu     sync.Mutex
+	states []string // the states of the forwarded callbacks
+}
+
+func startSignInRelay(routes map[string]string) (*signInRelay, func(), error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, nil, err
+	}
+	relay := &signInRelay{url: fmt.Sprintf("http://%s/callback", ln.Addr()), routes: routes}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
+		state := r.URL.Query().Get("state")
+		// The prefix ends at the last "." of the state
+		target, ok := relay.routes[state[:strings.LastIndex(state, ".")+1]]
+		if !ok {
+			http.Error(w, "unknown sign-in route", http.StatusBadRequest)
+			return
+		}
+		relay.mu.Lock()
+		relay.states = append(relay.states, state)
+		relay.mu.Unlock()
+		http.Redirect(w, r, target+"?"+r.URL.RawQuery, http.StatusFound)
+	})
+	server := &http.Server{Handler: mux}
+	go server.Serve(ln)                          //nolint:errcheck
+	return relay, func() { server.Close() }, nil //nolint:errcheck
+}
+
+// forwarded returns the states of the callbacks the relay forwarded
+func (r *signInRelay) forwarded() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string{}, r.states...)
 }
 
 // runMockOIDC starts the mock identity provider with its requests handled
@@ -128,6 +177,14 @@ func setupAndRun(m *testing.M) (int, error) {
 		return 1, err
 	}
 	defer stopIdP()
+	var stopRelay func()
+	relay, stopRelay, err = startSignInRelay(map[string]string{
+		relayPrefix: serverURL + "/_openrun/auth/" + relayProvider + "/callback",
+	})
+	if err != nil {
+		return 1, fmt.Errorf("sign-in relay: %w", err)
+	}
+	defer stopRelay()
 	spCert, spKey, cleanupKeys, err := writeSPKeyPair()
 	if err != nil {
 		return 1, err
@@ -153,6 +210,14 @@ secret = "%s"
 discovery_url = "%s"
 scopes = ["openid", "email", "profile"]
 
+[auth.%s]
+key = "%s"
+secret = "%s"
+discovery_url = "%s"
+scopes = ["openid", "email", "profile"]
+idp_redirect_url = "%s"
+state_prefix = "%s"
+
 [saml.test]
 metadata_url = "%s/metadata"
 
@@ -160,7 +225,9 @@ metadata_url = "%s/metadata"
 metadata_url = "%s/metadata"
 sp_key_file = "%s"
 sp_cert_file = "%s"
-`, serverURL, oidc.ClientID, oidc.ClientSecret, oidc.DiscoveryEndpoint(), idpURL, idpURL, spKey, spCert),
+`, serverURL, oidc.ClientID, oidc.ClientSecret, oidc.DiscoveryEndpoint(),
+			relayProvider, oidc.ClientID, oidc.ClientSecret, oidc.DiscoveryEndpoint(), relay.url, relayPrefix,
+			idpURL, idpURL, spKey, spCert),
 	})
 	if err != nil {
 		return 1, err
@@ -616,6 +683,64 @@ func appLoginFlow(t *testing.T, auth, appPath string, idpLogin func(*page)) {
 func TestAppLoginOIDC(t *testing.T) {
 	queueOIDCUser()
 	appLoginFlow(t, "oidc_test", "/oidcapp", func(*page) {})
+}
+
+// An entry with idp_redirect_url and state_prefix (openrundev/openrun#136):
+// the identity provider redirects to the sign-in relay, not to the server,
+// with the prefix in the state. The relay forwards the browser to the
+// provider's callback endpoint, where the login completes as usual. A
+// callback which reaches the server without the prefix is refused
+func TestAppLoginOIDCRelay(t *testing.T) {
+	if skipMsg != "" {
+		t.Skip(skipMsg)
+	}
+	before := len(relay.forwarded())
+	queueOIDCUser()
+	appLoginFlow(t, relayProvider, "/oidcrelayapp", func(*page) {})
+	states := relay.forwarded()[before:]
+	if len(states) != 1 || !strings.HasPrefix(states[0], relayPrefix) {
+		t.Fatalf("callbacks forwarded by the relay: %q, want one with the state prefix %q", states, relayPrefix)
+	}
+
+	// The provider without the keys is not routed through the relay
+	queueOIDCUser()
+	appLoginFlow(t, "oidc_test", "/oidcnorelayapp", func(*page) {})
+	if got := relay.forwarded()[before:]; len(got) != 1 {
+		t.Fatalf("a login of oidc_test reached the relay: %q", got)
+	}
+
+	// A second login held at the identity provider: its authorize url names
+	// the relay and carries the prefixed state
+	stepper := newLoginStepper(t)
+	next, status, body := stepper.follow(serverURL + "/oidcrelayapp")
+	if next == "" {
+		t.Fatalf("login did not reach the identity provider: status %d\n%s", status, body)
+	}
+	authorize, err := url.Parse(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := authorize.Query().Get("state")
+	if got := authorize.Query().Get("redirect_uri"); got != relay.url {
+		t.Errorf("redirect_uri sent to the identity provider is %q, want the relay %q", got, relay.url)
+	}
+	if !strings.HasPrefix(state, relayPrefix) {
+		t.Fatalf("state sent to the identity provider is %q, want the prefix %q", state, relayPrefix)
+	}
+	// The same browser (it holds the binding cookie), state without the prefix
+	callback := serverURL + "/_openrun/auth/" + relayProvider + "/callback?code=x&state="
+	if next, status, _ := stepper.follow(callback + url.QueryEscape(strings.TrimPrefix(state, relayPrefix))); next != "" || status != http.StatusBadRequest {
+		t.Errorf("callback without the state prefix: status %d, next %q, want a 400 page", status, next)
+	}
+	// The relay refuses a state it has no route for
+	resp, err := http.Get(relay.url + "?code=x&state=" + url.QueryEscape("other."+strings.TrimPrefix(state, relayPrefix)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("relay status for an unknown prefix: %d, want 400", resp.StatusCode)
+	}
 }
 
 func TestAppLoginSAML(t *testing.T) {

@@ -1335,6 +1335,24 @@ type AuthConfig struct {
 	// provider is built from. Its host is served and gets a certificate
 	// like the server-wide one. Empty uses security.callback_url
 	CallbackUrl string `toml:"callback_url"`
+	// IdpRedirectUrl is the redirect URI sent to the identity provider (in
+	// the authorize and the token request) in place of the provider's own
+	// callback endpoint, for a sign-in relay in front of several servers
+	// which share one identity provider app: the relay forwards the
+	// browser, with the query unchanged, to the callback endpoint of this
+	// server (still served on the callback_url origin). A full https url
+	// (http for a loopback host), without a query, fragment or
+	// credentials. This server does not serve its host. Empty sends the
+	// callback endpoint, as before
+	IdpRedirectUrl string `toml:"idp_redirect_url"`
+	// StatePrefix is put in front of the state parameter of this provider's
+	// logins, so a sign-in relay (see IdpRedirectUrl) can tell from the
+	// state which server and provider a callback belongs to. Letters,
+	// digits, ".", "_" and "-", ending with "." (which the rest of the
+	// state never contains), at most 64 characters. It is a routing key
+	// only and not a secret: a callback whose state does not carry it is
+	// refused like an unknown state. Empty adds nothing
+	StatePrefix string `toml:"state_prefix"`
 	// LogoutPrompt is the prompt parameter sent to the identity provider for
 	// the first login after a sign-out in the same browser: "login",
 	// "select_account" or "none" (send nothing, the login may complete

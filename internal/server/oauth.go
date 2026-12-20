@@ -189,6 +189,65 @@ func providerCallbackBase(entryUrl, serverUrl string) (string, error) {
 	return parsed.Scheme + "://" + parsed.Host, nil
 }
 
+// maxStatePrefixLen bounds an entry's state_prefix: the state is sent in
+// urls, and identity providers limit its length
+const maxStatePrefixLen = 64
+
+// providerRedirectURL returns the redirect URI sent to the identity provider
+// for one [auth.*] entry: the entry's idp_redirect_url when set (a sign-in
+// relay which forwards the browser to callbackUrl), else callbackUrl, the
+// provider's own callback endpoint. The entry value is settable through a
+// dynamic config update, so it is validated here: an https url (http for a
+// loopback host only) without a query, fragment or credentials. The value
+// is sent as it is written, the identity provider compares it exactly
+func providerRedirectURL(idpRedirectUrl, callbackUrl string) (string, error) {
+	idpRedirectUrl = strings.TrimSpace(idpRedirectUrl)
+	if idpRedirectUrl == "" {
+		return callbackUrl, nil
+	}
+	parsed, err := url.Parse(idpRedirectUrl)
+	if err != nil {
+		return "", fmt.Errorf("invalid idp_redirect_url %q: %w", idpRedirectUrl, err)
+	}
+	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.Opaque != "" {
+		return "", fmt.Errorf("invalid idp_redirect_url %q: expected an https url like https://login.example.com/callback", idpRedirectUrl)
+	}
+	if parsed.Scheme == "http" && !isLoopbackHost(parsed.Hostname()) {
+		return "", fmt.Errorf("invalid idp_redirect_url %q: http is allowed for a loopback host only, use https", idpRedirectUrl)
+	}
+	// The delimiters are checked on the string, an empty query or fragment
+	// parses to empty fields. The identity provider appends the code and
+	// state as the query
+	if parsed.User != nil || strings.ContainsAny(idpRedirectUrl, "?#") {
+		return "", fmt.Errorf("invalid idp_redirect_url %q: a query, fragment or credentials cannot be set", idpRedirectUrl)
+	}
+	if strings.ContainsFunc(idpRedirectUrl, isSpaceOrControl) {
+		return "", fmt.Errorf("invalid idp_redirect_url %q: contains white space or a control character", idpRedirectUrl)
+	}
+	return idpRedirectUrl, nil
+}
+
+// validateStatePrefix checks an entry's state_prefix: url-safe characters
+// only, and a "." at the end. The state which follows it is base64url text,
+// which has no ".", so the prefix always ends at the last "." of the state
+func validateStatePrefix(prefix string) error {
+	if prefix == "" {
+		return nil
+	}
+	if len(prefix) > maxStatePrefixLen {
+		return fmt.Errorf("invalid state_prefix %q: longer than %d characters", prefix, maxStatePrefixLen)
+	}
+	for _, c := range []byte(prefix) {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != '-' {
+			return fmt.Errorf("invalid state_prefix %q: only letters, digits, \".\", \"_\" and \"-\" can be used", prefix)
+		}
+	}
+	if !strings.HasSuffix(prefix, ".") {
+		return fmt.Errorf("invalid state_prefix %q: it has to end with \".\"", prefix)
+	}
+	return nil
+}
+
 // buildProvider creates the goth provider for one auth config entry, with
 // its callback on the entry's callback_url, else on serverCallbackUrl (the
 // security.callback_url)
@@ -206,7 +265,17 @@ func (s *OAuthManager) buildProvider(providerName string, auth types.AuthConfig,
 		return nil, fmt.Errorf("auth provider %s: %w", providerName, err)
 	}
 
-	callbackUrl := callbackBase + types.INTERNAL_URL_PREFIX + "/auth/" + providerName + "/callback"
+	// The callback endpoint of the provider on this server. It is what the
+	// identity provider redirects to, unless the entry names a relay in
+	// front of it (idp_redirect_url)
+	callbackUrl, err := providerRedirectURL(auth.IdpRedirectUrl,
+		callbackBase+types.INTERNAL_URL_PREFIX+"/auth/"+providerName+"/callback")
+	if err != nil {
+		return nil, fmt.Errorf("auth provider %s: %w", providerName, err)
+	}
+	if err := validateStatePrefix(auth.StatePrefix); err != nil {
+		return nil, fmt.Errorf("auth provider %s: %w", providerName, err)
+	}
 	providerSplit := strings.SplitN(providerName, PROVIDER_NAME_DELIMITER, 2)
 	providerType := providerSplit[0]
 
@@ -364,6 +433,14 @@ func (s *OAuthManager) getProviderConfig(provider string) *types.AuthConfig {
 	s.providerMu.RLock()
 	defer s.providerMu.RUnlock()
 	return s.providerConfigs[provider]
+}
+
+// statePrefix returns the state_prefix of one provider's entry, "" for none
+func (s *OAuthManager) statePrefix(provider string) string {
+	if providerConfig := s.getProviderConfig(provider); providerConfig != nil {
+		return providerConfig.StatePrefix
+	}
+	return ""
 }
 
 // getProviderCallback returns the callback origin of one provider: its
@@ -573,8 +650,9 @@ func (s *OAuthManager) beginLogin(w http.ResponseWriter, r *http.Request, provid
 		return
 	}
 	sessionId = types.OAUTH_SESSION_KV_PREFIX + sessionId
-	// The state is the session id, encoded in base64
-	state := base64.URLEncoding.EncodeToString([]byte(sessionId))
+	// The state is the session id, encoded in base64, after the routing
+	// prefix of the provider if its entry sets one (state_prefix)
+	state := s.statePrefix(providerName) + base64.URLEncoding.EncodeToString([]byte(sessionId))
 
 	// The provider session (the auth URL with the state, and for OIDC the
 	// nonce and PKCE verifier) is created here and kept in the state row, so
@@ -645,6 +723,15 @@ func (s *OAuthManager) logoutPrompt(providerName string) string {
 // pendingLoginState returns the pre-login entry (stored by beginLogin, not
 // yet authenticated) the state names for the request's provider
 func (s *OAuthManager) pendingLoginState(r *http.Request, state string) (string, map[string]any, bool) {
+	// The routing prefix of the provider (state_prefix) is not part of the
+	// key. A state without the configured prefix is unknown; one with a
+	// prefix for a provider which has none fails the decoding below
+	if prefix := s.statePrefix(chi.URLParam(r, "provider")); prefix != "" {
+		var hasPrefix bool
+		if state, hasPrefix = strings.CutPrefix(state, prefix); !hasPrefix {
+			return "", nil, false
+		}
+	}
 	sessionId, err := base64.URLEncoding.DecodeString(state)
 	// The state is a keystore key: only a pre-login row of this flow may be
 	// read and consumed through it, never a row of another namespace
