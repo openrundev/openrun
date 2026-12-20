@@ -58,25 +58,29 @@ func TestOIDCLoginValidation(t *testing.T) {
 	defer ts.Close()
 	issuer = ts.URL
 	manager := &OAuthManager{Logger: testutil.TestLogger(), config: ssoPrivateHostsConfig()}
-	build := func(name string, trust, ignore bool) *oidcProvider {
+	build := func(name string, trust, ignore bool, emailClaim string) *oidcProvider {
 		adapter, err := manager.buildProvider(name, types.AuthConfig{
 			Key: "client", Secret: "secret", DiscoveryUrl: ts.URL + oidcDiscoveryPath, Scopes: []string{"email"},
-			TrustUnverifiedEmail: trust, IgnoreEmailVerifiedFalse: ignore,
+			TrustUnverifiedEmail: trust, IgnoreEmailVerifiedFalse: ignore, EmailClaim: emailClaim,
 		}, "https://app.example")
 		if err != nil {
 			t.Fatal(err)
 		}
 		return adapter.(*oidcProvider)
 	}
-	strict, trusting, ignoring := build("oidc_company", false, false), build("oidc_trusting", true, false), build("oidc_ignoring", false, true)
+	strict, trusting, ignoring := build("oidc_company", false, false, ""), build("oidc_trusting", true, false, ""), build("oidc_ignoring", false, true, "")
+	claiming := build("oidc_claiming", false, false, "upn")
 
 	noVerification := func(c jwt.MapClaims) { delete(c, "email_verified") }
 	edov := func(c jwt.MapClaims) { delete(c, "email_verified"); c["xms_edov"] = true }
 	unverified := func(c jwt.MapClaims) { c["email_verified"] = false }
+	upn := func(value string) func(jwt.MapClaims) { return func(c jwt.MapClaims) { c["upn"] = value } }
 	for _, tc := range []struct {
 		name             string
 		trust            bool // the oidc_trusting adapter (trust_unverified_email)
 		ignore           bool // the oidc_ignoring adapter (ignore_email_verified_false)
+		claim            bool // the oidc_claiming adapter (email_claim = "upn")
+		wantEmail        string
 		mutate           func(jwt.MapClaims)
 		profile          map[string]any
 		foreignSignature bool
@@ -139,6 +143,49 @@ func TestOIDCLoginValidation(t *testing.T) {
 		{name: "ignoring, userinfo malformed", ignore: true, mutate: unverified, profile: map[string]any{"sub": "subject", "email_verified": 0}, wantError: true},
 		{name: "ignoring, xms_edov false", ignore: true, mutate: func(c jwt.MapClaims) { c["email_verified"] = false; c["xms_edov"] = false }, wantReason: oidcEmailDroppedFalse},
 		{name: "ignoring, userinfo xms_edov false", ignore: true, mutate: unverified, profile: map[string]any{"sub": "subject", "xms_edov": false}, wantReason: oidcEmailDroppedFalse},
+		// email_claim: the identity is always the configured claim of the
+		// signed ID token, the email claim and email_verified take no part
+		{name: "claim, upn replaces verified email", claim: true, mutate: upn("alice@corp.example"), wantVerified: true, wantEmail: "alice@corp.example"},
+		{name: "claim, no email claim", claim: true, mutate: func(c jwt.MapClaims) {
+			delete(c, "email")
+			delete(c, "email_verified")
+			c["upn"] = "alice@corp.example"
+		}, wantVerified: true, wantEmail: "alice@corp.example"},
+		{name: "claim, email_verified false is not consulted", claim: true, mutate: func(c jwt.MapClaims) { c["email_verified"] = false; c["upn"] = "alice@corp.example" }, wantVerified: true, wantEmail: "alice@corp.example"},
+		{name: "claim, malformed email_verified is not consulted", claim: true, mutate: func(c jwt.MapClaims) { c["email_verified"] = "yes"; c["upn"] = "alice@corp.example" }, wantVerified: true, wantEmail: "alice@corp.example"},
+		{name: "claim, xms_edov true", claim: true, mutate: func(c jwt.MapClaims) { c["xms_edov"] = true; c["upn"] = "alice@corp.example" }, wantVerified: true, wantEmail: "alice@corp.example"},
+		// The verified email claim is not a fallback
+		{name: "claim, upn absent", claim: true, wantReason: oidcEmailDroppedClaimAbsent},
+		{name: "claim, upn empty", claim: true, mutate: upn(""), wantReason: oidcEmailDroppedClaimAbsent},
+		{name: "claim, guest principal name", claim: true, mutate: upn("bob_other.example#EXT#@corp.onmicrosoft.com"), wantReason: oidcEmailDroppedClaimInvalid},
+		{name: "claim, guest principal name lower case", claim: true, mutate: upn("bob_other.example#ext#@corp.onmicrosoft.com"), wantReason: oidcEmailDroppedClaimInvalid},
+		{name: "claim, not an address", claim: true, mutate: upn("alice"), wantReason: oidcEmailDroppedClaimInvalid},
+		{name: "claim, only an @", claim: true, mutate: upn("@"), wantReason: oidcEmailDroppedClaimInvalid},
+		{name: "claim, no domain", claim: true, mutate: upn("alice@"), wantReason: oidcEmailDroppedClaimInvalid},
+		{name: "claim, no local part", claim: true, mutate: upn("@corp.example"), wantReason: oidcEmailDroppedClaimInvalid},
+		{name: "claim, two @", claim: true, mutate: upn("alice@@corp.example"), wantReason: oidcEmailDroppedClaimInvalid},
+		{name: "claim, null", claim: true, mutate: func(c jwt.MapClaims) { c["upn"] = nil }, wantReason: oidcEmailDroppedClaimAbsent},
+		{name: "claim, control character", claim: true, mutate: upn("alice\x00@corp.example"), wantReason: oidcEmailDroppedClaimInvalid},
+		{name: "claim, wrapped address", claim: true, mutate: upn("<alice@corp.example>"), wantReason: oidcEmailDroppedClaimInvalid},
+		{name: "claim, quoted local part", claim: true, mutate: upn(`"alice"@corp.example`), wantReason: oidcEmailDroppedClaimInvalid},
+		{name: "claim, trailing comma", claim: true, mutate: upn("alice@corp.example,"), wantReason: oidcEmailDroppedClaimInvalid},
+		{name: "claim, apostrophe and plus", claim: true, mutate: upn("o'brien+x_y-z@corp.example"), wantVerified: true, wantEmail: "o'brien+x_y-z@corp.example"},
+		{name: "claim, non-ASCII local part", claim: true, mutate: upn("josé@corp.example"), wantVerified: true, wantEmail: "josé@corp.example"},
+		{name: "claim, white space", claim: true, mutate: upn("Alice @corp.example"), wantReason: oidcEmailDroppedClaimInvalid},
+		{name: "claim, not a string", claim: true, mutate: func(c jwt.MapClaims) { c["upn"] = []string{"alice@corp.example"} }, wantReason: oidcEmailDroppedClaimInvalid},
+		// xms_edov false (guest, unverified domain) vetoes from either source
+		{name: "claim, xms_edov false", claim: true, mutate: func(c jwt.MapClaims) { c["xms_edov"] = false; c["upn"] = "alice@corp.example" }, wantReason: oidcEmailDroppedEdov},
+		{name: "claim, userinfo xms_edov false", claim: true, mutate: upn("alice@corp.example"), profile: map[string]any{"sub": "subject", "xms_edov": false}, wantReason: oidcEmailDroppedEdov},
+		{name: "claim, malformed xms_edov", claim: true, mutate: func(c jwt.MapClaims) { c["xms_edov"] = "yes"; c["upn"] = "alice@corp.example" }, wantReason: oidcEmailDroppedMalformed},
+		// Only the signed ID token's claim is read
+		{name: "claim, userinfo swaps upn", claim: true, mutate: upn("alice@corp.example"), profile: map[string]any{"sub": "subject", "upn": "victim@corp.example", "email": "victim@corp.example", "email_verified": true}, wantVerified: true, wantEmail: "alice@corp.example"},
+		{name: "claim, userinfo-only upn", claim: true, profile: map[string]any{"sub": "subject", "upn": "victim@corp.example"}, wantReason: oidcEmailDroppedClaimAbsent},
+		// Without email_claim the claim is not read
+		{name: "upn ignored by default", mutate: func(c jwt.MapClaims) {
+			delete(c, "email")
+			delete(c, "email_verified")
+			c["upn"] = "alice@corp.example"
+		}},
 		{name: "wrong signature", foreignSignature: true, wantError: true},
 		{name: "unsigned token", algorithm: "none", wantError: true},
 		{name: "HMAC key from public JWKS", algorithm: "HS256", wantError: true},
@@ -163,6 +210,8 @@ func TestOIDCLoginValidation(t *testing.T) {
 				p, wantProvider = trusting, "oidc_trusting"
 			} else if tc.ignore {
 				p, wantProvider = ignoring, "oidc_ignoring"
+			} else if tc.claim {
+				p, wantProvider = claiming, "oidc_claiming"
 			}
 			initial, err := p.BeginAuth("state")
 			if err != nil {
@@ -232,7 +281,11 @@ func TestOIDCLoginValidation(t *testing.T) {
 				if reason, _ := user.RawData[oidcEmailDroppedKey].(string); reason != tc.wantReason {
 					t.Fatalf("drop reason %q, want %q", reason, tc.wantReason)
 				}
-				if tc.wantVerified && user.Email != "user@example.com" && user.Email != "new@example.com" {
+				if tc.wantEmail != "" {
+					if user.Email != tc.wantEmail {
+						t.Fatalf("email %q, want %q", user.Email, tc.wantEmail)
+					}
+				} else if tc.wantVerified && user.Email != "user@example.com" && user.Email != "new@example.com" {
 					t.Fatalf("unexpected email %q", user.Email)
 				}
 				if _, present := user.RawData["email_verified"]; present && tc.name == "missing email verification" {
@@ -259,7 +312,7 @@ func TestOIDCDiscoveryIssuerMustMatchURL(t *testing.T) {
 	}))
 	defer ts.Close()
 	build := func(discoveryURL string) error {
-		_, err := newOIDCProvider("client", "secret", "https://app.example/cb", discoveryURL, nil, true, false, false)
+		_, err := newOIDCProvider("client", "secret", "https://app.example/cb", discoveryURL, nil, true, false, false, "")
 		return err
 	}
 	issuer = ts.URL

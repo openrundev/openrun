@@ -356,6 +356,7 @@ The config details depend on the provider type. The `key` is generally the Clien
 | `oidc`   | `discovery_url` (required)               | The OIDC discovery document. For example, with Okta, use `https://YOURDOMAIN-admin.okta.com/.well-known/openid-configuration`                                                                                                                                                                                                                        |
 | `oidc`   | `trust_unverified_email` (optional)      | `true` makes the ID token's email the user identity when the IdP sends no `email_verified` claim at all. An explicit `false` still drops the email. For a single-tenant IdP whose admins own the email attribute only; see [Identity providers that do not send `email_verified`]({{< ref "#identity-providers-that-do-not-send-email_verified" >}}) |
 | `oidc`   | `ignore_email_verified_false` (optional) | `true` treats `email_verified: false` as if the claim was not sent, and makes the ID token's email the user identity. It includes the behavior of `trust_unverified_email`. For a single-tenant IdP that sends `false` for every user, such as Okta for an app from the Okta Integration Network                                                     |
+| `oidc`   | `email_claim` (optional)                 | The ID token claim the email identity is taken from, in place of `email`, for example `upn`. For a single-tenant IdP that sends no `email` claim for some users; see [Identity providers that send no `email` claim]({{< ref "#identity-providers-that-send-no-email-claim" >}}) |
 
 {{<callout type="warning" >}}
 The first time a new provider is added, it is important to manually verify an app, to verify if the required authentication restrictions are in place. For example, with google, any valid google user can log in, including gmail.com accounts. The `hosted_domain` config has to be used to restrict this.
@@ -443,8 +444,37 @@ The other checks stay in place:
 
 The server logs a warning at every start while the option is on. Enable it only for a single-tenant IdP whose directory admins own the email attribute. With the option on, the IdP's "not verified" statement is no longer honored, so on an IdP where users can set their own email address, a user can log in as any address. Do not use it to work around the Keycloak or Cognito cases above, where the IdP can be fixed. The option is refused on the named provider types.
 
+### Identity providers that send no `email` claim
+
+Some IdPs send no `email` claim at all for part of their users. Microsoft Entra ID leaves it out for a user whose mail attribute is empty, which is common for cloud-only accounts without an Exchange licence. Such a user is identified by subject, `X-Openrun-User-Email` is empty, and `trust_unverified_email` and `xms_edov` do not apply, since there is no address to decide on.
+
+**`email_claim`.** This option on the `[auth.oidc_<name>]` entry names another claim of the signed ID token to take the email identity from. For Entra, use `upn`, the user principal name, which is the sign-in name on a domain the tenant has verified:
+
+```toml
+[auth.oidc_entra]
+key = "abcdefgh"
+secret = "mysecret"
+discovery_url = "https://login.microsoftonline.com/TENANT_ID/v2.0/.well-known/openid-configuration"
+scopes = ["openid", "profile", "email"]
+email_claim = "upn"
+```
+
+Entra does not send `upn` in a v2.0 ID token by default: add it under Token configuration, Add optional claim, token type ID, on the app registration.
+
+- When the option is set, the identity always comes from that claim. The `email` claim and `email_verified` are not consulted, and `email` is not a fallback when the claim is missing, so every user of the entry is identified the same way and filling in a mail attribute later does not change an identity.
+- Only the signed ID token's claim is read, never the UserInfo response.
+- A guest (B2B) principal name (`user_domain#EXT#@tenant`), a value that is not one bare address (no `@`, more than one, nothing before or after it, white space or a control character, or a wrapped form like `<alice@corp.example>`) and a value that is not a string give no email. The user is identified by subject and the login is logged with the reason.
+- An `xms_edov: false` in the ID token or the UserInfo response still drops the email. Entra sends it for a guest account, and also for a member whose mail attribute is on a domain the tenant has not verified. `xms_edov` is sent only when the app registration requests it, and is not needed with `email_claim`.
+- Any claim name is accepted except `email`. The claim has no verification claim of its own, so the server logs a warning at every start while the option is on. Enable it only for a single-tenant IdP whose directory admins own the attribute: a claim users can edit themselves, as `preferred_username` is on some IdPs, lets a user log in as any address.
+- The claim must be unique to each user. Two users with the same value get the same OpenRun identity and each other's grants, which an attribute like a shared mailbox address allows. Do not reassign a value to another user while grants or app data still reference it. Entra enforces both for `upn` within a tenant, but a principal name freed by deleting or renaming a user can be given to a new one.
+- The option cannot be combined with `trust_unverified_email` or `ignore_email_verified_false`, and is refused on the named provider types.
+
+**Enabling it on an entry that is already in use.** Users who log in with a verified `email` today are identified as `<provider>:<email>`. With `email_claim` they become `<provider>:<claim value>` at their next login, and nothing is logged for it, since no email is dropped. Where the two values differ, for example a mail alias and a different principal name, email-keyed grants stop matching and app data keyed on the email no longer belongs to the user. Before enabling the option, compare the two attributes for the existing users, and check that no user's claim value equals an address that already belongs to someone else. Check both places an address is stored: the RBAC grants, and the records of apps that key data on `X-Openrun-User` or `X-Openrun-User-Email`, since an address can own app records without appearing in any grant. Then list both forms in grants during the switch, as described below for subject identities, and re-key the affected app records to each owner's new identity. The subject (`X-Openrun-User-Id`, the Starlark `UserSubject` value) is the same before and after, so it is the key to map a record to its owner.
+
+For Entra guests, do not add the `include_externally_authenticated_upn_without_hash` property to the `upn` optional claim: it replaces the `#EXT#` marker that identifies a guest name.
+
 {{<callout type="warning" >}}
-**Switching from subject to email identities.** Adding `xms_edov` or enabling `trust_unverified_email` or `ignore_email_verified_false` changes a user's identity at their next login from `<provider>:<sub>` to `<provider>:<email>`. That string is the RBAC user id, the `X-Openrun-User` header (and `X-Openrun-User-Stripped` without the prefix) and the audit log user. `X-Openrun-User-Id` carries the `sub` claim and `X-Openrun-User-Email` the bare address; the subject header does not change, and the email header is empty while the email is dropped. List both forms in grants during the switch, `"users": ["oidc_entra:abc123", "oidc_entra:alice@corp.example"]`, and remove the subject form once the login log stops reporting dropped emails. App data keyed on the subject identity can be re-keyed using the Starlark `UserSubject` value, which is the same before and after. A bare address in a grant never matches: the provider prefix is part of the identity.
+**Switching from subject to email identities.** Adding `xms_edov` or enabling `trust_unverified_email`, `ignore_email_verified_false` or `email_claim` changes a user's identity at their next login from `<provider>:<sub>` to `<provider>:<email>`. That string is the RBAC user id, the `X-Openrun-User` header (and `X-Openrun-User-Stripped` without the prefix) and the audit log user. `X-Openrun-User-Id` carries the `sub` claim and `X-Openrun-User-Email` the bare address; the subject header does not change, and the email header is empty while the email is dropped. List both forms in grants during the switch, `"users": ["oidc_entra:abc123", "oidc_entra:alice@corp.example"]`, and remove the subject form once the login log stops reporting dropped emails. App data keyed on the subject identity can be re-keyed using the Starlark `UserSubject` value, which is the same before and after. A bare address in a grant never matches: the provider prefix is part of the identity.
 {{</callout>}}
 
 ## SAML

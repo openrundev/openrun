@@ -220,6 +220,25 @@ func (s *OAuthManager) buildProvider(providerName string, auth types.AuthConfig,
 		return nil, fmt.Errorf("ignore_email_verified_false is supported for oidc providers only, not for %s", providerName)
 	}
 
+	if auth.EmailClaim != "" {
+		switch {
+		case providerType != "oidc":
+			// The named providers each have a fixed, known email source
+			return nil, fmt.Errorf("email_claim is supported for oidc providers only, not for %s", providerName)
+		case strings.ContainsFunc(auth.EmailClaim, isSpaceOrControl):
+			// A typo like " upn " would name a claim no ID token carries,
+			// and every login would silently fall back to the subject
+			return nil, fmt.Errorf("auth provider %s: email_claim %q contains white space or a control character", providerName, auth.EmailClaim)
+		case auth.EmailClaim == "email":
+			// It would trust the email claim with no verification at all,
+			// past an explicit false: the options for that claim are explicit
+			return nil, fmt.Errorf("auth provider %s: email_claim cannot be \"email\", use trust_unverified_email to trust an email claim sent without a verification claim", providerName)
+		case auth.TrustUnverifiedEmail || auth.IgnoreEmailVerifiedFalse:
+			// Those decide on the email claim, which email_claim replaces
+			return nil, fmt.Errorf("auth provider %s: email_claim cannot be combined with trust_unverified_email or ignore_email_verified_false, the email claim is not used when email_claim is set", providerName)
+		}
+	}
+
 	if err := validateLogoutPrompt(providerType, auth.DiscoveryUrl, auth.LogoutPrompt); err != nil {
 		return nil, fmt.Errorf("auth provider %s: %w", providerName, err)
 	}
@@ -254,12 +273,15 @@ func (s *OAuthManager) buildProvider(providerName string, auth types.AuthConfig,
 		if auth.DiscoveryUrl == "" {
 			return nil, fmt.Errorf("discovery_url is required for OIDC provider")
 		}
-		op, err := newOIDCProvider(key, secret, callbackUrl, auth.DiscoveryUrl, scopes, ssoAllowPrivateHosts(s.config), auth.TrustUnverifiedEmail, auth.IgnoreEmailVerifiedFalse)
+		op, err := newOIDCProvider(key, secret, callbackUrl, auth.DiscoveryUrl, scopes, ssoAllowPrivateHosts(s.config), auth.TrustUnverifiedEmail, auth.IgnoreEmailVerifiedFalse, auth.EmailClaim)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create OIDC provider: %w", err)
 		}
 		// At every startup and config reload, so the setting is not forgotten
-		if auth.IgnoreEmailVerifiedFalse {
+		if auth.EmailClaim != "" {
+			s.Warn().Str("provider", providerName).Str("email_claim", auth.EmailClaim).Msg(
+				"provider takes the user's email identity from an ID token claim which carries no verification claim (email_claim): appropriate only for a single-tenant IdP whose admins own that attribute, and for an attribute which is unique to each user and is not reassigned")
+		} else if auth.IgnoreEmailVerifiedFalse {
 			s.Warn().Str("provider", providerName).Msg(
 				"provider trusts the ID token email even when the identity provider marks it unverified (ignore_email_verified_false): appropriate for a single-tenant IdP only")
 		} else if auth.TrustUnverifiedEmail {
@@ -821,7 +843,7 @@ func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 	// otherwise a user on a permissive IdP could assert an arbitrary address
 	// (e.g. someone else's) and match RBAC grants for it. The OIDC adapter
 	// (oidc.go) applies the policy itself (per-source verdicts, xms_edov,
-	// trust_unverified_email, ignore_email_verified_false) and its Email is final: its merged raw claims
+	// trust_unverified_email, ignore_email_verified_false, email_claim) and its Email is final: its merged raw claims
 	// cannot be re-evaluated here, since a userinfo true overwrites an ID
 	// token false in them. The goth providers are gated on the claim here.
 	// An address that was dropped is logged with the adapter's reason: the
@@ -850,6 +872,15 @@ func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 		case oidcEmailDroppedMalformed:
 			event.Interface("email_verified", user.RawData["email_verified"]).Interface("xms_edov", user.RawData["xms_edov"]).Msg(
 				"the identity provider sent an email verification claim that is neither true nor false: the user is identified by subject, grants keyed by the email will not match")
+		case oidcEmailDroppedClaimAbsent:
+			event.Str("email_claim", providerConfig.EmailClaim).Msg("the ID token does not carry the claim named by email_claim: the user is identified by subject, grants keyed by the email will not match. " +
+				"Check that the identity provider adds the claim to the ID token (Microsoft Entra ID: the upn optional claim on the app registration)")
+		case oidcEmailDroppedClaimInvalid:
+			event.Str("email_claim", providerConfig.EmailClaim).Msg("the value of the claim named by email_claim is not an address (a guest #EXT# principal name, or a value which is not one bare address): " +
+				"the user is identified by subject, grants keyed by the email will not match")
+		case oidcEmailDroppedEdov:
+			event.Str("email_claim", providerConfig.EmailClaim).Msg("the identity provider sent xms_edov false (a guest account, or an email on a domain the tenant has not verified), so the claim named by email_claim is not used: " +
+				"the user is identified by subject, grants keyed by the email will not match")
 		case oidcEmailDroppedMismatch:
 			event.Msg("the userinfo email differs from the ID token email and carries no verification claim of its own: the user is identified by subject, grants keyed by the email will not match")
 		default:
@@ -1043,10 +1074,17 @@ func azureVerifiedEmail(providerName string, user goth.User) (string, bool) {
 	default:
 		return "", false
 	}
+	return principalNameEmail(upn), true
+}
+
+// principalNameEmail returns the principal name when it is usable as an
+// email identity, or "": a guest (B2B) name (user_domain#EXT#@tenant) and a
+// value that is not an address give none
+func principalNameEmail(upn string) string {
 	if strings.Contains(strings.ToUpper(upn), "#EXT#") || !strings.Contains(upn, "@") {
-		return "", true
+		return ""
 	}
-	return upn, true
+	return upn
 }
 
 // redirect completes a login on the app domain: for the browser presenting

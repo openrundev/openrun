@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/markbates/goth"
@@ -39,6 +41,10 @@ type oidcProvider struct {
 	// the ID token's email then identifies the user as it does under
 	// trustUnverifiedEmail (see FetchUser)
 	ignoreEmailVerifiedFalse bool
+	// emailClaim is the entry's email_claim: the ID token claim the email
+	// identity is always taken from, in place of the email claim (see
+	// FetchUser). Empty for the default, the email claim
+	emailClaim string
 }
 
 // oidcEmailDroppedKey is set in the user's RawData by FetchUser when the
@@ -53,6 +59,10 @@ const (
 	oidcEmailDroppedFalse     = "false"     // a source marks the email unverified
 	oidcEmailDroppedMalformed = "malformed" // a verification claim is neither true nor false
 	oidcEmailDroppedMismatch  = "mismatch"  // userinfo named another address nobody vouches for
+	// The reasons below are for an entry with email_claim set
+	oidcEmailDroppedClaimAbsent  = "claim_absent"  // the ID token does not carry the configured claim
+	oidcEmailDroppedClaimInvalid = "claim_invalid" // the configured claim's value is not usable as an address
+	oidcEmailDroppedEdov         = "xms_edov"      // Entra marks the account's email domain as not owned by the tenant
 )
 
 // oidcClaimVerdict is one source's answer on whether its email is verified
@@ -119,6 +129,37 @@ func oidcEmailVerdict(claims map[string]any, ignoreFalse bool) oidcClaimVerdict 
 	return oidcVerdictAbsent
 }
 
+// oidcClaimEmail returns the email identity an email_claim value gives, or
+// the reason it gives none. The value comes from the signed ID token. It
+// follows the rules azureVerifiedEmail applies to a principal name: a guest
+// (B2B) name and a value that is not an address give no email. The claim
+// can be any the operator names, so the value also has to be a bare
+// address: one @ with text on both sides and no white space or control
+// character (a display name may contain an @, and the value goes into the
+// user id and the X-Openrun-User headers)
+func oidcClaimEmail(value any, present bool) (string, string) {
+	text, isString := value.(string)
+	switch {
+	case !present || value == nil || (isString && text == ""):
+		// A null is how some IdPs serialize an attribute with no value
+		return "", oidcEmailDroppedClaimAbsent
+	case !isString || strings.ContainsFunc(text, isSpaceOrControl):
+		return "", oidcEmailDroppedClaimInvalid
+	}
+	local, domain, _ := strings.Cut(text, "@")
+	if local == "" || domain == "" || strings.Contains(domain, "@") || principalNameEmail(text) == "" {
+		return "", oidcEmailDroppedClaimInvalid
+	}
+	// The whole value has to be the address: a wrapped or quoted form
+	// (<alice@corp.example>, "a"@corp.example) parses to another string
+	if parsed, err := mail.ParseAddress(text); err != nil || parsed.Name != "" || parsed.Address != text {
+		return "", oidcEmailDroppedClaimInvalid
+	}
+	return text, ""
+}
+
+func isSpaceOrControl(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }
+
 // oidcDiscoveryPath is where OIDC Discovery 4.1 places the provider
 // configuration document, relative to the issuer
 const oidcDiscoveryPath = "/.well-known/openid-configuration"
@@ -143,7 +184,7 @@ const oidcFetchTimeout = 30 * time.Second
 // provider (JWKS, token, userinfo): with allowPrivate false it refuses
 // private or local targets, since discovery_url is config:update settable
 // and the document names the other endpoints
-func newOIDCProvider(key, secret, callbackURL, discoveryURL string, scopes []string, allowPrivate, trustUnverifiedEmail, ignoreEmailVerifiedFalse bool) (*oidcProvider, error) {
+func newOIDCProvider(key, secret, callbackURL, discoveryURL string, scopes []string, allowPrivate, trustUnverifiedEmail, ignoreEmailVerifiedFalse bool, emailClaim string) (*oidcProvider, error) {
 	client := ssoHTTPClient("OIDC provider", allowPrivate, oidcFetchTimeout)
 	resp, err := client.Get(discoveryURL)
 	if err != nil {
@@ -202,7 +243,7 @@ func newOIDCProvider(key, secret, callbackURL, discoveryURL string, scopes []str
 		name: "oidc", ctx: ctx, provider: provider,
 		verifier:             provider.Verifier(&oidc.Config{ClientID: key}),
 		config:               oauth2.Config{ClientID: key, ClientSecret: secret, RedirectURL: callbackURL, Endpoint: provider.Endpoint(), Scopes: scopes},
-		trustUnverifiedEmail: trustUnverifiedEmail, ignoreEmailVerifiedFalse: ignoreEmailVerifiedFalse,
+		trustUnverifiedEmail: trustUnverifiedEmail, ignoreEmailVerifiedFalse: ignoreEmailVerifiedFalse, emailClaim: emailClaim,
 	}, nil
 }
 
@@ -311,6 +352,9 @@ func (p *oidcProvider) FetchUser(session goth.Session) (goth.User, error) {
 	// here, not by rewriting them
 	idEmail := stringClaim("email")
 	idVerdict := oidcEmailVerdict(claims, p.ignoreEmailVerifiedFalse)
+	// For email_claim, also taken from the signed ID token before the merge
+	idClaimValue, idClaimPresent := claims[p.emailClaim]
+	idEdov, uiEdov := oidcEmailClaim(claims, "xms_edov"), oidcVerdictAbsent
 	uiEmail, uiVerdict := idEmail, oidcVerdictAbsent // a userinfo verdict with no address applies to the record's address
 	if p.provider.UserInfoEndpoint() != "" {
 		info, err := p.provider.UserInfo(p.ctx, oauth2.StaticTokenSource(s.Token))
@@ -328,12 +372,31 @@ func (p *oidcProvider) FetchUser(session goth.Session) (goth.User, error) {
 			uiEmail, _ = value.(string) // userinfo may update the address; a non-string one is no address
 		}
 		uiVerdict = oidcEmailVerdict(profile, p.ignoreEmailVerifiedFalse)
+		uiEdov = oidcEmailClaim(profile, "xms_edov")
 		for key, value := range profile {
 			claims[key] = value
 		}
 	}
 	email, dropped := uiEmail, ""
 	switch {
+	case p.emailClaim != "":
+		// email_claim: the identity always comes from the configured claim
+		// of the signed ID token, and the email claim and its email_verified
+		// take no part, so that every user of the entry is identified the
+		// same way. The claim has no verification claim of its own: the
+		// entry is the operator's statement that the IdP's admins own the
+		// attribute (single-tenant IdP). Entra's xms_edov still vetoes: a
+		// false marks a guest or an account on a domain the tenant has not
+		// verified, and a value that is neither true nor false fails closed
+		email = ""
+		switch {
+		case idEdov == oidcVerdictFalse || uiEdov == oidcVerdictFalse:
+			dropped = oidcEmailDroppedEdov
+		case idEdov == oidcVerdictMalformed || uiEdov == oidcVerdictMalformed:
+			dropped = oidcEmailDroppedMalformed
+		default:
+			email, dropped = oidcClaimEmail(idClaimValue, idClaimPresent)
+		}
 	case idVerdict == oidcVerdictFalse || uiVerdict == oidcVerdictFalse:
 		dropped = oidcEmailDroppedFalse
 	case idVerdict == oidcVerdictMalformed || uiVerdict == oidcVerdictMalformed:

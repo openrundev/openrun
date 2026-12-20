@@ -1316,6 +1316,15 @@ type AuthConfig struct {
 	// email, as does an address that only appears in, or differs in, the
 	// userinfo response
 	IgnoreEmailVerifiedFalse bool `toml:"ignore_email_verified_false"`
+	// EmailClaim (oidc only) names the ID token claim the user's email
+	// identity is taken from, in place of the email claim, for an IdP which
+	// sends no email claim for some users (Microsoft Entra ID, for a user
+	// with an empty mail attribute: "upn"). When set it is always used, the
+	// email claim and email_verified are not consulted. A guest (#EXT#)
+	// principal name and a value which is not an address give no email, and
+	// an xms_edov false still drops it. For a single-tenant IdP whose
+	// admins own the attribute
+	EmailClaim string `toml:"email_claim"`
 	// CallbackUrl overrides security.callback_url for this provider only:
 	// the origin (scheme://host[:port], no path) its login and callback
 	// endpoints are served on and the redirect URI sent to the identity

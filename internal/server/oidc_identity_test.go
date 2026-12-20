@@ -35,6 +35,38 @@ func TestTrustUnverifiedEmailOIDCOnly(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "ignore_email_verified_false") || !strings.Contains(err.Error(), "okta_corp") {
 		t.Fatalf("option accepted on a goth provider: %v", err)
 	}
+	// email_claim: the named providers have a fixed email source
+	_, err = manager.buildProvider("microsoftonline_corp", types.AuthConfig{Key: "k", Secret: "s", EmailClaim: "upn"}, "https://app.example")
+	if err == nil || !strings.Contains(err.Error(), "email_claim") || !strings.Contains(err.Error(), "microsoftonline_corp") {
+		t.Fatalf("option accepted on a goth provider: %v", err)
+	}
+}
+
+// email_claim replaces the email claim: naming that claim would trust it
+// unverified, and the options which decide on it have nothing to act on.
+// Both are refused before the provider is contacted
+func TestEmailClaimValidation(t *testing.T) {
+	manager := &OAuthManager{Logger: testutil.TestLogger(), config: ssoPrivateHostsConfig()}
+	base := types.AuthConfig{Key: "k", Secret: "s", DiscoveryUrl: "https://idp.invalid/.well-known/openid-configuration"}
+	for name, tc := range map[string]struct {
+		mutate func(*types.AuthConfig)
+		want   string
+	}{
+		"email":                       {func(a *types.AuthConfig) { a.EmailClaim = "email" }, "trust_unverified_email"},
+		"blank":                       {func(a *types.AuthConfig) { a.EmailClaim = " " }, "white space"},
+		"padded":                      {func(a *types.AuthConfig) { a.EmailClaim = " upn " }, "white space"},
+		"trust_unverified_email":      {func(a *types.AuthConfig) { a.EmailClaim = "upn"; a.TrustUnverifiedEmail = true }, "cannot be combined"},
+		"ignore_email_verified_false": {func(a *types.AuthConfig) { a.EmailClaim = "upn"; a.IgnoreEmailVerifiedFalse = true }, "cannot be combined"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			auth := base
+			tc.mutate(&auth)
+			_, err := manager.buildProvider("oidc_entra", auth, "https://app.example")
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "oidc_entra") {
+				t.Fatalf("got %v, want an error with %q", err, tc.want)
+			}
+		})
+	}
 }
 
 // The login callback takes the OIDC adapter's email decision as final and
@@ -59,6 +91,20 @@ func TestAuthCallbackOIDCEmailPolicy(t *testing.T) {
 		{name: "malformed", user: goth.User{UserID: "subject",
 			RawData: map[string]any{"email": "alice@example.com", "email_verified": "yes", oidcEmailDroppedKey: oidcEmailDroppedMalformed}},
 			wantUser: "subject", wantLog: "neither true nor false"},
+		{name: "email_claim", user: goth.User{UserID: "subject", Email: "alice@corp.example",
+			RawData: map[string]any{"upn": "alice@corp.example"}}, wantUser: "alice@corp.example"},
+		{name: "email_claim absent", user: goth.User{UserID: "subject",
+			RawData: map[string]any{"email": "alice@example.com", "email_verified": true, oidcEmailDroppedKey: oidcEmailDroppedClaimAbsent}},
+			wantUser: "subject", wantLog: "does not carry the claim named by email_claim"},
+		{name: "email_claim absent, no email", user: goth.User{UserID: "subject",
+			RawData: map[string]any{oidcEmailDroppedKey: oidcEmailDroppedClaimAbsent}},
+			wantUser: "subject", wantLog: `"email_claim":"upn"`},
+		{name: "email_claim invalid", user: goth.User{UserID: "subject",
+			RawData: map[string]any{"upn": "bob_other.example#EXT#@corp.onmicrosoft.com", oidcEmailDroppedKey: oidcEmailDroppedClaimInvalid}},
+			wantUser: "subject", wantLog: "is not an address"},
+		{name: "email_claim xms_edov false", user: goth.User{UserID: "subject",
+			RawData: map[string]any{"upn": "alice@corp.example", "xms_edov": false, oidcEmailDroppedKey: oidcEmailDroppedEdov}},
+			wantUser: "subject", wantLog: "sent xms_edov false"},
 		{name: "mismatch", user: goth.User{UserID: "subject",
 			RawData: map[string]any{"email": "victim@example.com", oidcEmailDroppedKey: oidcEmailDroppedMismatch}},
 			wantUser: "subject", wantLog: "userinfo email differs from the ID token email"},
@@ -75,7 +121,7 @@ func TestAuthCallbackOIDCEmailPolicy(t *testing.T) {
 			testutil.AssertNoError(t, manager.Setup([]byte("test-session-key-32bytes-long!!!"), []byte("test-session-block-32bytes-key!!")))
 			// The entry exists without a provider build: the adapter is stubbed
 			manager.providerMu.Lock()
-			manager.providerConfigs["oidc_company"] = &types.AuthConfig{Key: "k", Secret: "s", DiscoveryUrl: "https://idp.example/.well-known/openid-configuration"}
+			manager.providerConfigs["oidc_company"] = &types.AuthConfig{Key: "k", Secret: "s", DiscoveryUrl: "https://idp.example/.well-known/openid-configuration", EmailClaim: "upn"}
 			manager.providerMu.Unlock()
 
 			user := tc.user
