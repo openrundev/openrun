@@ -48,6 +48,7 @@ storage_location = "$OPENRUN_HOME/run/certmagic" # where to cache dynamically cr
 disable_client_certs = true # set to false to enable client certificate (mTLS) authentication for apps
 acme_key_type = "p384" # key type for certificates obtained through ACME: p384, p256, rsa4096 or rsa2048
 strict_key_exchange = false # set to true to refuse the X25519 and P-256 TLS key exchanges
+no_sni_default_cert = true # with ACME enabled, serve the default certificate for TLS handshakes without SNI
 ```
 
 See [Client Cert Authentication]({{< ref "authentication/#client-cert-authentication-mtls" >}}) for `disable_client_certs`.
@@ -85,9 +86,16 @@ In the default configuration, where `service_email` and `acme_ca_url` are empty,
 
 1. `$OPENRUN_HOME/config/certificates` is looked up for a crt and key file in the PEM format matching the domain name as passed to the server. If a matching certificate is found, that is used. For example, if files example.com.crt and example.com.key are found in the certificates folder, those are used for example.com domain.
 2. If no domain specific certificate is found, then the default certificate `default.crt` and `default.key` are looked up. If found, that is used.
-3. If the default certificate is not found, then a self-signed default certificate is auto created in the certificates folder.
+3. If the default certificate is not found, then a self-signed default certificate is auto created in the certificates folder. It is created only if both `default.crt` and `default.key` are missing: if only one of the two files is present, the handshake fails and the existing file is left as it is.
 
 The lookup is done only for domains the server is configured to serve: the default domain, the domains used by apps, the auth callback domain and the hosts in `security.callback_url`, `api.external_url` and `system.root_serve_list_apps`. Other domain names sent by clients get the default certificate.
+
+When `service_email` or `acme_ca_url` is set, certificates are obtained through ACME for the domains the server is configured to serve. A TLS handshake which carries no server name (SNI) cannot be matched to a domain. Such handshakes come from clients which connect by IP address and from load balancers which do not send SNI to their targets, for example an AWS Application Load Balancer with an HTTPS target group. They are served the default certificate: `default.crt` and `default.key` from `cert_location`, a self-signed one is created if the files are missing. To refuse handshakes without SNI instead, set:
+
+```toml {filename="openrun.toml"}
+[https]
+no_sni_default_cert = false
+```
 
 ## Redirect from HTTP to HTTPS
 
@@ -144,7 +152,7 @@ storage_location = "$OPENRUN_HOME/run/certmagic"
 
 Test out the certificate creation by sending HTTPS requests to port 443. If the certificate is getting created, change `use_staging` to false. Let's Encrypt has strict rate limits, use the staging config to ensure that the pre-requisites are met before using the production config.
 
-With this config, certmagic is used to create certificates for all HTTPS requests. Self signed certificates and the `enable_cert_lookup` property are not used when certmagic is enabled.
+With this config, certmagic is used to create certificates for all HTTPS requests. The `enable_cert_lookup` property and the certificate files for domains in `cert_location` are not used when certmagic is enabled. The default certificate (`default.crt` and `default.key`, self-signed if the files are missing) is used only for TLS handshakes without SNI, unless `no_sni_default_cert` is set to `false`: see [TLS Certificates](#tls-certificates).
 
 ## Custom ACME Server
 

@@ -875,6 +875,10 @@ type HttpsConfig struct {
 	// ML-KEM, P-384 and P-521. Clients which support only X25519 or P-256
 	// fail the handshake. The default (false) accepts those clients
 	StrictKeyExchange bool `toml:"strict_key_exchange"`
+	// NoSNIDefaultCert applies when ACME is enabled: a TLS handshake without
+	// a server name (SNI) is served the default cert from the cert location
+	// (default true). When false, such handshakes are refused
+	NoSNIDefaultCert bool `toml:"no_sni_default_cert"`
 }
 
 // SecurityConfig is the security related configuration

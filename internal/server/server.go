@@ -1877,7 +1877,9 @@ func (s *Server) setupHTTPSServer() (*http.Server, error) {
 		}
 		tlsConfig = magicConfig.TLSConfig()
 		tlsConfig.NextProtos = append([]string{"h2", "http/1.1"}, tlsConfig.NextProtos...)
-		tlsConfig.GetCertificate = magicConfig.GetCertificate
+		// Handshakes without SNI get the default cert, see noSNIDefaultCert
+		tlsConfig.GetCertificate = noSNIDefaultCert(s.Logger,
+			func() *types.HttpsConfig { return &s.Config().Https }, magicConfig.GetCertificate)
 		tlsConfig.MinVersion = tls.VersionTLS12
 	} else {
 		// Certmagic is disabled, use certs from disk or create self signed ones

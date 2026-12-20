@@ -85,6 +85,8 @@ acme_key_type = "p384"                         # key type for certificates obtai
                                                # earlier versions), rsa4096 or rsa2048
 strict_key_exchange = false                    # true: accept only the ML-KEM hybrid (post quantum), ML-KEM, P-384 and P-521 TLS key
                                                # exchanges. Clients which support only X25519 or P-256 are then refused
+no_sni_default_cert = true                     # when ACME is enabled, serve the default cert (default.crt in cert_location, self signed
+                                               # if missing) for TLS handshakes without SNI. false: refuse those handshakes
 
 [api]                            # remote management API surfaces: [api.mcp] (/_openrun/mcp) and
                                  # [api.rest] (management REST over TCP, the remote CLI). Both are off

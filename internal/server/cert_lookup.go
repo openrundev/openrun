@@ -6,7 +6,9 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,18 +67,134 @@ func (d *diskCertProvider) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Cert
 		}
 	}
 
+	return loadDefaultCertificate(d.Logger, certDir)
+}
+
+// defaultCertCache holds the parsed default cert, so that handshakes which
+// get the default cert (all the handshakes from a load balancer which sends no
+// SNI) do not read and parse the cert files each time. The entry is keyed by
+// the size and modification time of the files: a cert replaced on disk is
+// picked up without a restart. The mutex also serializes the creation of the
+// self signed cert, so that concurrent handshakes do not write the cert files
+// at the same time
+var defaultCertCache struct {
+	sync.RWMutex
+	key  defaultCertKey
+	cert *tls.Certificate
+}
+
+// defaultCertKey identifies a version of the default cert files
+type defaultCertKey struct {
+	certPath, keyPath string
+	certSize, keySize int64
+	certTime, keyTime time.Time
+}
+
+// statDefaultCert returns the cache key for the cert files. exists is false
+// with no error only if both the files are confirmed to be absent. A pair with
+// one file missing (for example during a cert rotation) or a file which
+// cannot be checked is an error: generating a cert then would overwrite the
+// existing cert or key
+func statDefaultCert(certFilePath, certKeyPath string) (key defaultCertKey, exists bool, err error) {
+	certInfo, certErr := os.Stat(certFilePath)
+	keyInfo, keyErr := os.Stat(certKeyPath)
+	switch {
+	case certErr == nil && keyErr == nil:
+		return defaultCertKey{
+			certPath: certFilePath, keyPath: certKeyPath,
+			certSize: certInfo.Size(), keySize: keyInfo.Size(),
+			certTime: certInfo.ModTime(), keyTime: keyInfo.ModTime(),
+		}, true, nil
+	case errors.Is(certErr, fs.ErrNotExist) && errors.Is(keyErr, fs.ErrNotExist):
+		return defaultCertKey{}, false, nil
+	case certErr != nil && !errors.Is(certErr, fs.ErrNotExist):
+		return defaultCertKey{}, false, fmt.Errorf("error checking default certificate: %w", certErr)
+	case keyErr != nil && !errors.Is(keyErr, fs.ErrNotExist):
+		return defaultCertKey{}, false, fmt.Errorf("error checking default certificate key: %w", keyErr)
+	case certErr != nil:
+		return defaultCertKey{}, false, fmt.Errorf("default certificate %s is missing while the key %s exists, not generating a new one",
+			certFilePath, certKeyPath)
+	default:
+		return defaultCertKey{}, false, fmt.Errorf("default certificate key %s is missing while the certificate %s exists, not generating a new one",
+			certKeyPath, certFilePath)
+	}
+}
+
+// loadDefaultCertificate returns the default cert (default.crt/default.key)
+// from the cert location, creating a self signed one if the files are missing
+func loadDefaultCertificate(logger *types.Logger, certDir string) (*tls.Certificate, error) {
 	certFilePath := filepath.Join(certDir, DEFAULT_CERT_FILE)
 	certKeyPath := filepath.Join(certDir, DEFAULT_KEY_FILE)
-	if !certPairExists(certFilePath, certKeyPath) {
-		d.Info().Msgf("Generating default self signed certificate")
+
+	key, exists, err := statDefaultCert(certFilePath, certKeyPath)
+	if err != nil {
+		return nil, err
+	}
+	if exists {
+		defaultCertCache.RLock()
+		cert, cachedKey := defaultCertCache.cert, defaultCertCache.key
+		defaultCertCache.RUnlock()
+		if cert != nil && cachedKey == key {
+			return cert, nil
+		}
+	}
+
+	defaultCertCache.Lock()
+	defer defaultCertCache.Unlock()
+	// Checked again with the lock held: another handshake could have created
+	// or loaded the cert in the meantime
+	key, exists, err = statDefaultCert(certFilePath, certKeyPath)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		logger.Info().Msgf("Generating default self signed certificate")
 		err := GenerateSelfSignedCertificate(certFilePath, certKeyPath, 365*24*time.Hour)
 		if err != nil {
 			return nil, fmt.Errorf("error generating self signed certificate: %w", err)
 		}
+		key, exists, err = statDefaultCert(certFilePath, certKeyPath)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, fmt.Errorf("default certificate files missing after generation in %s", certDir)
+		}
+	} else if defaultCertCache.cert != nil && defaultCertCache.key == key {
+		return defaultCertCache.cert, nil
 	}
 
 	cert, err := tls.LoadX509KeyPair(certFilePath, certKeyPath)
-	return &cert, err
+	if err != nil {
+		return nil, err
+	}
+	defaultCertCache.key, defaultCertCache.cert = key, &cert
+	return &cert, nil
+}
+
+// errNoSNI is the handshake error for a client which sends no server name
+// when https.no_sni_default_cert is false
+var errNoSNI = errors.New("TLS handshake without a server name (SNI) refused, no_sni_default_cert is false")
+
+// noSNIDefaultCert wraps the GetCertificate used when ACME is enabled. A TLS
+// handshake without a server name (SNI) cannot be matched to a domain. Such
+// handshakes come from clients which connect by IP address and from load
+// balancers which do not send SNI to their targets (for example an AWS ALB
+// HTTPS target group). Those get the default cert, or are refused if
+// https.no_sni_default_cert is set to false. They are not passed to certmagic:
+// it uses the local IP address of the connection as the name, which can serve
+// a cert held for that IP or start an ACME order for it
+func noSNIDefaultCert(logger *types.Logger, config func() *types.HttpsConfig,
+	next func(*tls.ClientHelloInfo) (*tls.Certificate, error)) func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	return func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if hello.ServerName != "" {
+			return next(hello)
+		}
+		if !config().NoSNIDefaultCert {
+			return nil, errNoSNI
+		}
+		return loadDefaultCertificate(logger, os.ExpandEnv(config().CertLocation))
+	}
 }
 
 // domainCertificate returns the cert for the domain from the cert location,

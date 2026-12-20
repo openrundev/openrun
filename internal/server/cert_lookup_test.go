@@ -6,6 +6,8 @@ package server
 import (
 	"bytes"
 	"crypto/tls"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openrundev/openrun/internal/system"
 	"github.com/openrundev/openrun/internal/types"
 )
 
@@ -347,5 +350,233 @@ func TestDiskCertProviderMkcertFailure(t *testing.T) {
 	f.get("app.localhost")
 	if calls := f.mkcertCalls(); len(calls) != 2 {
 		t.Errorf("expected mkcert retry after failure wait, got %d runs", len(calls))
+	}
+}
+
+func TestNoSNIDefaultCert(t *testing.T) {
+	certDir := t.TempDir()
+	https := &types.HttpsConfig{CertLocation: certDir, NoSNIDefaultCert: true}
+	logger := types.NewLogger(&types.LogConfig{Level: "WARN"})
+
+	var nextNames []string
+	errNext := errors.New("no certificate for name")
+	getCert := noSNIDefaultCert(logger, func() *types.HttpsConfig { return https },
+		func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			nextNames = append(nextNames, hello.ServerName)
+			if errNext == nil {
+				return loadDefaultCertificate(logger, certDir) // a lookup which succeeds
+			}
+			return nil, errNext
+		})
+
+	// With SNI, the wrapped (ACME) lookup is used and no default cert is created
+	if _, err := getCert(&tls.ClientHelloInfo{ServerName: "app.example.com"}); !errors.Is(err, errNext) {
+		t.Fatalf("expected the wrapped lookup error, got %v", err)
+	}
+	if certPairExists(filepath.Join(certDir, DEFAULT_CERT_FILE), filepath.Join(certDir, DEFAULT_KEY_FILE)) {
+		t.Fatal("default cert created for a handshake with SNI")
+	}
+
+	// Without SNI, the default cert is created and served
+	cert, err := getCert(&tls.ClientHelloInfo{})
+	if err != nil {
+		t.Fatalf("no SNI handshake failed: %v", err)
+	}
+	defaultLeaf := loadLeaf(t, filepath.Join(certDir, DEFAULT_CERT_FILE), filepath.Join(certDir, DEFAULT_KEY_FILE))
+	if !bytes.Equal(cert.Certificate[0], defaultLeaf) {
+		t.Fatal("no SNI handshake did not get the default cert")
+	}
+	if len(nextNames) != 1 {
+		t.Fatalf("wrapped lookup calls %v, expected only the SNI handshake", nextNames)
+	}
+
+	// A real handshake: the Go client sends no SNI when it connects by IP address
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{GetCertificate: getCert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close() //nolint:errcheck
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.(*tls.Conn).Handshake()
+			_ = conn.Close()
+		}
+	}()
+	dial := func() (*tls.Conn, error) {
+		return tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", listener.Addr().String(),
+			&tls.Config{InsecureSkipVerify: true}) //nolint:gosec
+	}
+	conn, err := dial()
+	if err != nil {
+		t.Fatalf("no SNI TLS handshake failed: %v", err)
+	}
+	peerLeaf := conn.ConnectionState().PeerCertificates[0].Raw
+	_ = conn.Close()
+	if !bytes.Equal(peerLeaf, defaultLeaf) {
+		t.Fatal("no SNI TLS handshake did not get the default cert")
+	}
+
+	// Disabled: handshakes without SNI are refused without calling the wrapped
+	// lookup, even if that lookup would return a cert
+	https.NoSNIDefaultCert = false
+	errNext = nil
+	nextNames = nil
+	if _, err := getCert(&tls.ClientHelloInfo{}); !errors.Is(err, errNoSNI) {
+		t.Fatalf("expected errNoSNI when disabled, got %v", err)
+	}
+	if len(nextNames) != 0 {
+		t.Fatalf("wrapped lookup called for a no SNI handshake: %v", nextNames)
+	}
+	if conn, err := dial(); err == nil {
+		_ = conn.Close()
+		t.Fatal("no SNI TLS handshake succeeded with no_sni_default_cert = false")
+	}
+}
+
+// Concurrent first handshakes create the default cert once and all get the same cert
+func TestDefaultCertConcurrentCreate(t *testing.T) {
+	certDir := t.TempDir()
+	logger := types.NewLogger(&types.LogConfig{Level: "WARN"})
+
+	const count = 16
+	leaves := make([][]byte, count)
+	errs := make([]error, count)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range count {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			cert, err := loadDefaultCertificate(logger, certDir)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			leaves[i] = cert.Certificate[0]
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	defaultLeaf := loadLeaf(t, filepath.Join(certDir, DEFAULT_CERT_FILE), filepath.Join(certDir, DEFAULT_KEY_FILE))
+	for i := range count {
+		if errs[i] != nil {
+			t.Fatalf("handshake %d failed: %v", i, errs[i])
+		}
+		if !bytes.Equal(leaves[i], defaultLeaf) {
+			t.Fatalf("handshake %d got a cert different from the one on disk", i)
+		}
+	}
+}
+
+// A default cert placed in the cert location is served as it is, and a
+// replaced one is picked up without a restart
+func TestDefaultCertExistingFiles(t *testing.T) {
+	certDir := t.TempDir()
+	logger := types.NewLogger(&types.LogConfig{Level: "WARN"})
+	certPath := filepath.Join(certDir, DEFAULT_CERT_FILE)
+	keyPath := filepath.Join(certDir, DEFAULT_KEY_FILE)
+
+	writePair := func() (certPEM []byte, leaf []byte) {
+		t.Helper()
+		src := t.TempDir()
+		srcCert, srcKey := filepath.Join(src, "c.crt"), filepath.Join(src, "c.key")
+		if err := GenerateSelfSignedCertificate(srcCert, srcKey, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		for from, to := range map[string]string{srcCert: certPath, srcKey: keyPath} {
+			data, err := os.ReadFile(from)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(to, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		certPEM, err := os.ReadFile(certPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return certPEM, loadLeaf(t, certPath, keyPath)
+	}
+	get := func() []byte {
+		t.Helper()
+		cert, err := loadDefaultCertificate(logger, certDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert.Certificate[0]
+	}
+
+	certPEM, leaf := writePair()
+	for range 2 { // the second call is served from the cache
+		if !bytes.Equal(get(), leaf) {
+			t.Fatal("existing default cert was not served")
+		}
+	}
+	if onDisk, err := os.ReadFile(certPath); err != nil || !bytes.Equal(onDisk, certPEM) {
+		t.Fatalf("existing default cert file was modified: %v", err)
+	}
+
+	// Replace the files: the new cert is served. The modification time is
+	// moved ahead for file systems with a coarse timestamp
+	_, newLeaf := writePair()
+	if bytes.Equal(newLeaf, leaf) {
+		t.Fatal("expected a different cert")
+	}
+	future := time.Now().Add(time.Minute)
+	if err := os.Chtimes(certPath, future, future); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(get(), newLeaf) {
+		t.Fatal("replaced default cert was not picked up")
+	}
+}
+
+// An incomplete default cert pair is an error, the remaining file is not overwritten
+func TestDefaultCertIncompletePair(t *testing.T) {
+	logger := types.NewLogger(&types.LogConfig{Level: "WARN"})
+	for _, missing := range []string{DEFAULT_CERT_FILE, DEFAULT_KEY_FILE} {
+		certDir := t.TempDir()
+		if _, err := loadDefaultCertificate(logger, certDir); err != nil {
+			t.Fatal(err)
+		}
+		kept := DEFAULT_KEY_FILE
+		if missing == DEFAULT_KEY_FILE {
+			kept = DEFAULT_CERT_FILE
+		}
+		before, err := os.ReadFile(filepath.Join(certDir, kept))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(certDir, missing)); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := loadDefaultCertificate(logger, certDir); err == nil {
+			t.Fatalf("expected an error with %s missing", missing)
+		}
+		after, err := os.ReadFile(filepath.Join(certDir, kept))
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("%s was modified with %s missing: %v", kept, missing, err)
+		}
+		if _, err := os.Stat(filepath.Join(certDir, missing)); !os.IsNotExist(err) {
+			t.Fatalf("%s was created: %v", missing, err)
+		}
+	}
+}
+
+func TestNoSNIDefaultCertConfigDefault(t *testing.T) {
+	config, err := system.NewServerConfigEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !config.Https.NoSNIDefaultCert {
+		t.Fatal("no_sni_default_cert should default to true")
 	}
 }
