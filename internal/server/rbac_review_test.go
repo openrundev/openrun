@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -731,6 +732,240 @@ func TestBrowserLoginRefreshesCronGroups(t *testing.T) {
 	cronCtx, err = server.cronJobContext(ctx, entry)
 	if err != nil || system.GetContextUserId(cronCtx) != "" {
 		t.Fatalf("login re-enabled disabled cron owner: %v", err)
+	}
+}
+
+// A config write committed by the draining previous process of an in-place
+// restart is picked up without a notification (sqlite has no channel)
+func TestReloadDynamicConfigAfterParentWrite(t *testing.T) {
+	server, db, ctx := newSyncRBACTestServer(t)
+	defer db.Close()
+	t.Setenv("OPENRUN_HOME", t.TempDir())
+	server.staticConfig.Api.MCP.Auth = []string{"admin"}
+	server.staticConfig.Api.Rest.Auth = []string{"admin"}
+	server.dynamicConfig = &types.DynamicConfig{VersionId: "read-at-startup", RBAC: types.RBACConfig{
+		Grants: []types.RBACGrant{{Users: []string{"old-admin"}, Roles: []string{"openrun-admin"}}},
+	}}
+	if err := server.rbacManager.UpdateRBACConfig(&server.dynamicConfig.RBAC); err != nil {
+		t.Fatal(err)
+	}
+	committed := &types.DynamicConfig{VersionId: "committed-by-parent", RBAC: *rbac.DefaultConfig()}
+	if err := seedTestConfig(ctx, db, committed); err != nil {
+		t.Fatal(err)
+	}
+	if reloaded, err := server.reloadDynamicConfig(ctx, false); err != nil || !reloaded {
+		t.Fatalf("committed config was not reloaded: %v", err)
+	}
+	if server.GetDynamicConfig().VersionId != committed.VersionId {
+		t.Fatal("stale config left in place")
+	}
+	if err := server.enforceGlobalPerm(rbacEnforcedCtx(ctx, "old-admin"), types.PermissionConfigUpdate, ""); err == nil {
+		t.Fatal("stale grant still enforced")
+	}
+	if reloaded, err := server.reloadDynamicConfig(ctx, false); err != nil || reloaded {
+		t.Fatalf("unchanged config was reloaded: %v", err)
+	}
+	// The version id lock works again
+	candidate, err := copyDynamicConfig(committed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.UpdateDynamicConfig(ctx, candidate, false); err != nil {
+		t.Fatalf("update after reload failed: %v", err)
+	}
+}
+
+// newHandoffConfigTestServer returns a server holding a config read "at
+// startup" with shortened reconciliation timing. start runs the handoff
+// reconciliation; the cleanup stops and joins it before the timing globals
+// are restored and the database is closed, on every exit path
+func newHandoffConfigTestServer(t *testing.T) (server *Server, db *metadata.Metadata, ctx context.Context, start func(parentExited func() bool) <-chan struct{}) {
+	t.Helper()
+	server, db, ctx = newSyncRBACTestServer(t)
+	t.Setenv("OPENRUN_HOME", t.TempDir())
+	server.stopRequested = make(chan struct{})
+	server.dynamicConfig = &types.DynamicConfig{VersionId: "read-at-startup", RBAC: *rbac.DefaultConfig()}
+	if err := seedTestConfig(ctx, db, server.dynamicConfig); err != nil {
+		t.Fatal(err)
+	}
+	poll, minBackoff, maxBackoff := configHandoffPollInterval, configReconcileMinBackoff, configReconcileMaxBackoff
+	configHandoffPollInterval, configReconcileMinBackoff, configReconcileMaxBackoff = 5*time.Millisecond, 5*time.Millisecond, 20*time.Millisecond
+	var running []<-chan struct{}
+	t.Cleanup(func() {
+		server.RequestStop()
+		for _, done := range running {
+			<-done
+		}
+		configHandoffPollInterval, configReconcileMinBackoff, configReconcileMaxBackoff = poll, minBackoff, maxBackoff
+		db.Close() //nolint:errcheck
+	})
+	start = func(parentExited func() bool) <-chan struct{} {
+		done := make(chan struct{})
+		running = append(running, done)
+		go func() {
+			defer close(done)
+			server.reconcileDynamicConfigAfterHandoff(parentExited, server.reloadDynamicConfig)
+		}()
+		return done
+	}
+	return server, db, ctx, start
+}
+
+func waitForConfigVersion(t *testing.T, server *Server, versionId string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for server.GetDynamicConfig().VersionId != versionId {
+		if time.Now().After(deadline) {
+			t.Fatalf("config version is %s, want %s", server.GetDynamicConfig().VersionId, versionId)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A config write committed by the previous process is applied while that
+// process is still draining, not only once it has exited
+func TestReconcileDynamicConfigDuringParentDrain(t *testing.T) {
+	server, db, ctx, start := newHandoffConfigTestServer(t)
+	var exited atomic.Bool
+	done := start(exited.Load)
+	committed := &types.DynamicConfig{VersionId: "committed-during-drain", RBAC: *rbac.DefaultConfig()}
+	if err := seedTestConfig(ctx, db, committed); err != nil {
+		t.Fatal(err)
+	}
+	waitForConfigVersion(t, server, committed.VersionId)
+	select {
+	case <-done:
+		t.Fatal("reconciliation ended while the previous process was draining")
+	default:
+	}
+	// A write still in flight when the previous process exits
+	last := &types.DynamicConfig{VersionId: "committed-at-exit", RBAC: *rbac.DefaultConfig()}
+	if err := seedTestConfig(ctx, db, last); err != nil {
+		t.Fatal(err)
+	}
+	exited.Store(true)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reconciliation did not end after the previous process exited")
+	}
+	if server.GetDynamicConfig().VersionId != last.VersionId {
+		t.Fatal("stale config left in place after the previous process exited")
+	}
+}
+
+func renameTestConfigTable(t *testing.T, ctx context.Context, db *metadata.Metadata, from, to string) {
+	t.Helper()
+	tx, err := db.BeginTransaction(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.ExecContext(ctx, "ALTER TABLE "+from+" RENAME TO "+to); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A failed read of the config after the handoff (database busy) is retried
+// rather than leaving the stale config in place
+func TestReconcileDynamicConfigRetriesFailedRead(t *testing.T) {
+	server, db, ctx, start := newHandoffConfigTestServer(t)
+	committed := &types.DynamicConfig{VersionId: "committed-by-parent", RBAC: *rbac.DefaultConfig()}
+	if err := seedTestConfig(ctx, db, committed); err != nil {
+		t.Fatal(err)
+	}
+	renameTestConfigTable(t, ctx, db, "config", "config_unavailable")
+	if _, err := server.reloadDynamicConfig(ctx, false); err == nil {
+		t.Fatal("failed read was not reported as an error")
+	}
+	done := start(func() bool { return true })
+	select {
+	case <-done:
+		t.Fatal("reconciliation gave up while the config could not be read")
+	case <-time.After(50 * time.Millisecond):
+	}
+	renameTestConfigTable(t, ctx, db, "config_unavailable", "config")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reconciliation did not finish once the config was readable")
+	}
+	if server.GetDynamicConfig().VersionId != committed.VersionId {
+		t.Fatal("stale config left in place after the retry")
+	}
+}
+
+// A read already blocked in the database when the server stops is cancelled,
+// so Stop (which waits for the reconciliation) is not held past its deadline
+func TestReconcileDynamicConfigStopCancelsBlockedRead(t *testing.T) {
+	server, _, _, _ := newHandoffConfigTestServer(t)
+	reading := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		server.reconcileDynamicConfigAfterHandoff(func() bool { return true },
+			func(ctx context.Context, force bool) (bool, error) {
+				close(reading)
+				<-ctx.Done() // a query blocked on a lock returns only on cancellation
+				return false, ctx.Err()
+			})
+	}()
+	defer func() { server.RequestStop(); <-done }()
+	select {
+	case <-reading:
+	case <-time.After(5 * time.Second):
+		t.Fatal("config was not read")
+	}
+	select {
+	case <-done:
+		t.Fatal("blocked read returned before the stop")
+	case <-time.After(50 * time.Millisecond):
+	}
+	server.RequestStop()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop did not cancel the blocked config read")
+	}
+}
+
+// A stop ends the reconciliation in both of its phases, and one requested
+// before it starts keeps it from touching the database at all
+func TestReconcileDynamicConfigStops(t *testing.T) {
+	for _, phase := range []string{"draining", "retrying", "stopped before start"} {
+		t.Run(phase, func(t *testing.T) {
+			server, db, ctx, start := newHandoffConfigTestServer(t)
+			switch phase {
+			case "retrying":
+				renameTestConfigTable(t, ctx, db, "config", "config_unavailable")
+			case "stopped before start":
+				committed := &types.DynamicConfig{VersionId: "committed-by-parent", RBAC: *rbac.DefaultConfig()}
+				if err := seedTestConfig(ctx, db, committed); err != nil {
+					t.Fatal(err)
+				}
+				server.RequestStop()
+			}
+			done := start(func() bool { return phase != "draining" })
+			if phase != "stopped before start" {
+				select {
+				case <-done:
+					t.Fatal("reconciliation ended before the stop")
+				case <-time.After(50 * time.Millisecond):
+				}
+				server.RequestStop()
+			}
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("reconciliation did not end on stop")
+			}
+			if server.GetDynamicConfig().VersionId != "read-at-startup" {
+				t.Fatal("config was reloaded after the stop")
+			}
+		})
 	}
 }
 

@@ -960,3 +960,37 @@ func TestSQLiteWriteAfterConcurrentCommitFails(t *testing.T) {
 		t.Fatalf("stored metadata = %s, want the concurrently committed version", metadataStr)
 	}
 }
+
+// A config read which is blocked in the database returns once its context is
+// cancelled. The pool is limited to one connection held by a transaction, so
+// the read waits like a query behind a table lock would
+func TestMetadata_GetConfigContextCancelsBlockedRead(t *testing.T) {
+	m, cleanup := setupTestMetadata(t)
+	defer cleanup()
+	m.db.SetMaxOpenConns(1)
+	tx, err := m.db.BeginTx(context.Background(), nil)
+	testutil.AssertNoError(t, err)
+	defer tx.Rollback() //nolint:errcheck
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := m.GetConfigContext(ctx)
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		t.Fatalf("read was not blocked: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("blocked read error = %v, want cancellation", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("blocked read was not cancelled")
+	}
+}

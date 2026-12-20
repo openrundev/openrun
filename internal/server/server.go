@@ -258,7 +258,13 @@ type Server struct {
 	upgrader    *system.Upgrader
 	connTracker connTracker
 	restartMu   sync.Mutex // single-flights RequestRestart pause/resume
-	bgMu        sync.Mutex // guards background tasks across pause/resume/stop
+	// handoffConfigWG tracks the goroutine reconciling the dynamic config
+	// with the previous process of an in-place restart. Added to under
+	// restartMu (see Ready) and joined by Stop before the database closes
+	handoffConfigWG   sync.WaitGroup
+	handoffConfigOnce sync.Once
+
+	bgMu sync.Mutex // guards background tasks across pause/resume/stop
 }
 
 // NewServer creates a new instance of the OpenRun Server
@@ -1070,17 +1076,120 @@ func (s *Server) configNotifyHandler(updatePayload types.ConfigUpdatePayload) {
 		// the startup reads the config from the database anyway
 		return
 	}
-	dynamicConfig, err := s.db.GetConfig() // get the latest dynamic config from database
-	if err != nil {
-		s.Error().Err(err).Msg("error getting dynamic config")
-		return
-	}
+	_, _ = s.reloadDynamicConfig(context.Background(), true) // a failure is logged by the reload
+}
+
+// reloadDynamicConfig applies the dynamic config committed in the metadata
+// database to this process. With force false, the reload is skipped when the
+// cached version is already the committed one. Returns true if the cached
+// config was replaced. An error (also logged here) means the committed config
+// could not be read or applied, so the cached config may be stale. ctx bounds
+// the database read and the config application
+func (s *Server) reloadDynamicConfig(ctx context.Context, force bool) (bool, error) {
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
-	err = s.updateDynamicConfigCache(context.Background(), dynamicConfig)
+	dynamicConfig, err := s.db.GetConfigContext(ctx) // get the latest dynamic config from database
+	if err != nil {
+		s.Error().Err(err).Msg("error getting dynamic config")
+		return false, fmt.Errorf("error getting dynamic config: %w", err)
+	}
+	if !force && s.dynamicConfig != nil && s.dynamicConfig.VersionId == dynamicConfig.VersionId {
+		return false, nil
+	}
+	// publish() runs before the derived file export in
+	// updateDynamicConfigCache, so check whether the config was applied
+	// rather than trusting the error alone
+	err = s.updateDynamicConfigCache(ctx, dynamicConfig)
+	applied := s.dynamicConfig == dynamicConfig
 	if err != nil {
 		s.Error().Err(err).Msg("error updating dynamic config")
-		return
+		if !applied {
+			return false, fmt.Errorf("error updating dynamic config: %w", err)
+		}
+	}
+	return applied, nil
+}
+
+// Timing of reconcileDynamicConfigAfterHandoff; variables so tests can
+// shorten them
+var (
+	configHandoffPollInterval = 2 * time.Second
+	configReconcileMinBackoff = time.Second
+	configReconcileMaxBackoff = 30 * time.Second
+)
+
+// reconcileDynamicConfigAfterHandoff keeps the dynamic config of this
+// process, the child of an in-place restart, in step with writes committed
+// by the previous process. That process serves config writes until it closes
+// its listeners (after this process read the config at startup) and finishes
+// the ones in flight while it drains; without a notification channel
+// (sqlite) nothing else would tell this process, leaving it enforcing the
+// old config (including revoked grants) and rejecting every update on a
+// version id mismatch.
+//
+// The committed config is checked right away, then polled while the previous
+// process drains (which can take the whole drain timeout), and once more
+// after it has exited: that last check is retried with backoff if the read
+// fails, since no later one follows. Returns when the server stops: reload
+// (reloadDynamicConfig outside of tests) gets a context cancelled by the
+// stop, so a read blocked in the database (a table lock on postgres) cannot
+// hold up Stop, which waits for this to return
+func (s *Server) reconcileDynamicConfigAfterHandoff(parentExited func() bool, reload func(ctx context.Context, force bool) (bool, error)) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-s.stopRequested:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	stopped := func() bool {
+		select {
+		case <-s.stopRequested:
+			return true
+		default:
+			return false
+		}
+	}
+	check := func() error {
+		reloaded, err := reload(ctx, false)
+		if reloaded {
+			s.Info().Msg("Dynamic config was changed by the previous process of the in-place restart, reloaded")
+		}
+		return err
+	}
+
+	for !stopped() {
+		// Read before the reload: a write the parent commits between the
+		// two is then covered by the final check below
+		exited := parentExited()
+		err := check() // a failure is logged by the reload and retried below
+		if exited {
+			if err == nil {
+				return
+			}
+			break
+		}
+		select {
+		case <-s.stopRequested:
+			return
+		case <-time.After(configHandoffPollInterval):
+		}
+	}
+
+	backoff := configReconcileMinBackoff
+	for !stopped() {
+		s.Warn().Dur("retry_in", backoff).Msg("Could not check the dynamic config after the in-place restart handoff, retrying")
+		select {
+		case <-s.stopRequested:
+			return
+		case <-time.After(backoff):
+		}
+		if stopped() || check() == nil {
+			return
+		}
+		backoff = min(backoff*2, configReconcileMaxBackoff)
 	}
 }
 
@@ -1584,7 +1693,26 @@ func (s *Server) Ready() error {
 		// Start was not called (embedded server); nothing to signal
 		return nil
 	}
-	return s.upgrader.Ready()
+	if err := s.upgrader.Ready(); err != nil {
+		return err
+	}
+	if s.upgrader.HasParent() {
+		s.handoffConfigOnce.Do(func() {
+			// restartMu orders this against Stop: blockRestarts raises
+			// stopRequested under it before Stop waits on the group
+			s.restartMu.Lock()
+			defer s.restartMu.Unlock()
+			select {
+			case <-s.stopRequested:
+				return
+			default:
+			}
+			s.handoffConfigWG.Go(func() {
+				s.reconcileDynamicConfigAfterHandoff(s.upgrader.ParentExited, s.reloadDynamicConfig)
+			})
+		})
+	}
+	return nil
 }
 
 // certDomainAllowed returns true if a TLS certificate can be issued or looked up
@@ -1846,19 +1974,20 @@ func (s *Server) Stop(ctx context.Context) error {
 			s.builderManager.Stop()
 		}
 
-		var err1, err2, err3 error
-		if s.httpServer != nil {
-			err1 = shutdownHTTPServer(ctx, s.httpServer)
-		}
-		if s.httpsServer != nil {
-			err2 = shutdownHTTPServer(ctx, s.httpsServer)
-		}
-		if s.udsServer != nil {
-			err3 = shutdownHTTPServer(ctx, s.udsServer)
-		}
+		// All listeners are closed before any server drains. After an
+		// in-place restart handoff the new process accepts on the same
+		// sockets: a listener left open here while another server drains
+		// would keep routing new requests (including admin writes on the
+		// unix socket) to this exiting process for the whole drain
+		shutdownErrs := shutdownHTTPServers(ctx, s.httpServer, s.httpsServer, s.udsServer)
+		err1, err2, err3 := shutdownErrs[0], shutdownErrs[1], shutdownErrs[2]
 		// Shutdown does not wait for hijacked (websocket) connections; wait
 		// for them to finish and force-close any left when ctx expires
 		s.connTracker.drain(ctx)
+		// The handoff config reconciliation reads the metadata database and
+		// rebuilds config dependent state; it exits on stopRequested (raised
+		// by blockRestarts above) and must be gone before those are closed
+		s.handoffConfigWG.Wait()
 		// No cleanup job may continue into metadata pool shutdown. The SQL calls
 		// use this context, so an in-progress VACUUM/query is interrupted before
 		// we wait for the worker to exit.
@@ -1923,6 +2052,25 @@ func shutdownHTTPServer(ctx context.Context, server *http.Server) error {
 		return errors.Join(err, server.Close())
 	}
 	return nil
+}
+
+// shutdownHTTPServers shuts down the servers concurrently, so every listener
+// stops accepting right away instead of staying open while the servers
+// before it drain. Nil servers are skipped. The returned errors are indexed
+// like the arguments
+func shutdownHTTPServers(ctx context.Context, servers ...*http.Server) []error {
+	errs := make([]error, len(servers))
+	var wg sync.WaitGroup
+	for i, server := range servers {
+		if server == nil {
+			continue
+		}
+		wg.Go(func() {
+			errs[i] = shutdownHTTPServer(ctx, server)
+		})
+	}
+	wg.Wait()
+	return errs
 }
 
 func (s *Server) StopNotify() <-chan struct{} {

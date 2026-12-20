@@ -10,6 +10,7 @@ This project uses a date based versioning system for tip releases.
 ### Fixed
 
 - `api.mcp.destructive_confirm` can now be set through a dynamic config update. It was documented as a dynamic setting, but only the deprecated `mcp.skip_destructive_confirm` was accepted.
+- A dynamic config update made during an in-place restart no longer leaves the new process with a stale config. The previous process kept accepting requests on the unix socket while it drained, so an `openrun server update-config` could be committed by it without the new process seeing the change: `show-config` returned the old config, later updates failed with `no config entry found with version id for update` and the old RBAC grants stayed in effect until the next restart. The previous process now closes all its listeners as soon as the new process is ready, and the new process reloads a config committed by the previous process while it drains ([#132](https://github.com/openrundev/openrun/issues/132)).
 
 ## [v1.2612.141] - 2026-12-14
 

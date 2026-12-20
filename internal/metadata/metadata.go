@@ -2002,8 +2002,14 @@ func (m *Metadata) DeleteConfigDraft(ctx context.Context) error {
 }
 
 func (m *Metadata) GetConfig() (*types.DynamicConfig, error) {
+	return m.GetConfigContext(context.Background())
+}
+
+// GetConfigContext is GetConfig with a context which bounds the read: a
+// query blocked on a lock or waiting for a connection returns once ctx is done
+func (m *Metadata) GetConfigContext(ctx context.Context) (*types.DynamicConfig, error) {
 	var configStr sql.NullString
-	row := m.db.QueryRow(system.RebindQuery(m.dbType, `select config from config`))
+	row := m.db.QueryRowContext(ctx, system.RebindQuery(m.dbType, `select config from config`))
 	err := row.Scan(&configStr)
 	if err != nil {
 		if err == sql.ErrNoRows {

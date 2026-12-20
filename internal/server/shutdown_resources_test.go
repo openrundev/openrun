@@ -7,8 +7,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -151,4 +153,66 @@ func TestStopAuditWriterCancelsAndJoinsCleanup(t *testing.T) {
 	if cleanupCtx.Err() == nil {
 		t.Fatal("audit cleanup context was not canceled")
 	}
+}
+
+// A server draining a long request must not keep the listeners of the other
+// servers open: after an in-place restart handoff those would keep accepting
+// requests in the exiting process
+func TestShutdownClosesAllListenersBeforeDraining(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	draining := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+	}))
+	defer draining.Close()
+	// Deferred after draining.Close so it runs first: Close waits for the
+	// handler, which a failed assertion would otherwise leave blocked
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	defer releaseOnce()
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer other.Close()
+	clientDone := make(chan struct{})
+	go func() {
+		defer close(clientDone)
+		if response, err := draining.Client().Get(draining.URL); err == nil {
+			_ = response.Body.Close()
+		}
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("request did not start")
+	}
+	shutdownDone := make(chan []error, 1) // buffered: the sender exits after a failed assertion
+	go func() {
+		shutdownDone <- shutdownHTTPServers(context.Background(), draining.Config, nil, other.Config)
+	}()
+	// The other listener closes while the first server still drains
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		conn, err := net.DialTimeout("tcp", other.Listener.Addr().String(), time.Second)
+		if err != nil {
+			break
+		}
+		_ = conn.Close()
+		if time.Now().After(deadline) {
+			t.Fatal("listener stayed open while another server drained")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case <-shutdownDone:
+		t.Fatal("shutdown did not wait for the in-flight request")
+	default:
+	}
+	releaseOnce()
+	select {
+	case errs := <-shutdownDone:
+		if err := errors.Join(errs...); err != nil {
+			t.Fatalf("shutdown error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown did not finish after the request completed")
+	}
+	<-clientDone
 }
