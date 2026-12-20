@@ -53,6 +53,7 @@ func (s *Server) forwardAuthMiddleware(next http.Handler, forwardConfig *types.F
 		copyForwardAuthRequestHeaders(authReq, r, forwardConfig.ForwardHeaders)
 		setForwardAuthHeaders(authReq.Header, r, s.Config())
 		setForwardAuthOpenRunHeaders(authReq.Header, r)
+		setForwardAuthStaticHeaders(authReq, forwardConfig.Headers)
 
 		authResp, err := s.forwardAuthHTTPClient.Do(authReq)
 		if err != nil {
@@ -167,6 +168,35 @@ func setForwardAuthOpenRunHeaders(header http.Header, r *http.Request) {
 	// exercise their permission gated paths against the simulated set
 	appRBACEnabled := system.IsAppRBACEnabled(r.Context()) || rbac.HasTestUrlPerms(r.Context())
 	header.Set(types.OPENRUN_HEADER_APP_RBAC_ENABLED, strconv.FormatBool(appRBACEnabled))
+}
+
+// setForwardAuthStaticHeaders sets the headers configured for the forward
+// auth entry (for example a shared secret identifying OpenRun to the auth
+// server). They are set last, replacing any value copied from the client
+// request: a client can not override or spoof them. The values can be
+// secrets, they must not be logged.
+//
+// The auth request host is pinned to the auth_url host (or a configured
+// static Host) when static headers are sent: a Host copied from the client
+// request through forward_headers could otherwise make a host routing
+// ingress in front of the auth server deliver the credentials to another
+// virtual host. The original host is still sent in X-Forwarded-Host
+func setForwardAuthStaticHeaders(authReq *http.Request, headers map[string]string) {
+	if len(headers) == 0 {
+		return
+	}
+	authReq.Host = ""
+	for headerName, value := range headers {
+		headerName = http.CanonicalHeaderKey(strings.TrimSpace(headerName))
+		if headerName == "" || shouldSkipForwardAuthHeader(headerName) {
+			continue
+		}
+		if headerName == "Host" {
+			authReq.Host = value
+			continue
+		}
+		authReq.Header.Set(headerName, value)
+	}
 }
 
 // deleteForwardAuthOpenRunHeaders removes client-supplied OpenRun identity headers before setting trusted values.

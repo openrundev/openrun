@@ -594,14 +594,43 @@ func flattenConfigValues(values map[string]any, prefix string, out map[string]an
 	}
 }
 
+// headersConfigKey is the config field name of the static request header
+// maps, whose values are all treated as secrets
+const headersConfigKey = "headers"
+
+// nestedConfigKey returns the key used for the secret check of a value
+// nested in a map field. Values under a headers map, at any depth, are
+// qualified with the path from the map name, so that isSecretConfigField
+// treats them as secrets
+func nestedConfigKey(parent, key string) string {
+	lowerParent := strings.ToLower(parent)
+	if lowerParent == headersConfigKey || strings.HasSuffix(lowerParent, "."+headersConfigKey) ||
+		isSecretHeaderConfigField(lowerParent) {
+		return parent + "." + key
+	}
+	return key
+}
+
+// isSecretHeaderConfigField reports whether a lower case dotted key is a
+// value under a headers map
+func isSecretHeaderConfigField(fieldName string) bool {
+	return strings.HasPrefix(fieldName, headersConfigKey+".") || strings.Contains(fieldName, "."+headersConfigKey+".")
+}
+
 // isSecretConfigField reports whether a field holds a secret which must not
 // be returned by the read APIs. Dotted settings keys check the leaf segment.
 // Nested map keys (a builder_agent env var name like ANTHROPIC_API_KEY) are
 // checked the same way. Durations (api.access_token_ttl), provider names
 // (app_config.security.default_secrets_provider) and file paths
-// (git_auth.key_file_path) only name a secret concept, they are not secrets
+// (git_auth.key_file_path) only name a secret concept, they are not secrets.
+// Every value of a headers map (forward.<name>.headers, telemetry.headers) is
+// a secret whatever the header name: these carry credentials like
+// Authorization or a shared secret
 func isSecretConfigField(fieldName string) bool {
 	fieldName = strings.ToLower(fieldName)
+	if isSecretHeaderConfigField(fieldName) {
+		return true
+	}
 	if idx := strings.LastIndex(fieldName, "."); idx >= 0 {
 		fieldName = fieldName[idx+1:]
 	}
@@ -650,7 +679,11 @@ func redactConfigValue(key string, value any) any {
 		}
 		return value
 	case map[string]any:
-		return redactEntryValues(value)
+		redacted := make(map[string]any, len(value))
+		for nestedKey, item := range value {
+			redacted[nestedKey] = redactConfigValue(nestedConfigKey(key, nestedKey), item)
+		}
+		return redacted
 	case []any:
 		out := make([]any, len(value))
 		for i, item := range value {

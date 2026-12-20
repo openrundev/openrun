@@ -193,8 +193,12 @@ func restoreRedactedConfigValue(key string, value, previous any, location string
 	case map[string]any:
 		out := maps.Clone(value)
 		old, _ := normalizeConfigValue(previous).(map[string]any)
-		if err := restoreRedactedConfigFields(out, old, location); err != nil {
-			return nil, err
+		for nestedKey, item := range out {
+			restored, err := restoreRedactedConfigValue(nestedConfigKey(key, nestedKey), item, old[nestedKey], location+"."+nestedKey)
+			if err != nil {
+				return nil, err
+			}
+			out[nestedKey] = restored
 		}
 		return out, nil
 	case []any:

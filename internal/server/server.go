@@ -1270,6 +1270,18 @@ func updateConfigSecrets(config *types.ServerConfig, evalSecret func(string) (st
 		config.Telemetry.Headers[k] = resolved
 	}
 
+	// Like the auth entries, forward auth headers are resolved once at
+	// startup, so they cannot use the db secret provider
+	for name, forwardConfig := range config.Forward {
+		for k, v := range forwardConfig.Headers {
+			resolved, err := evalSecret(v)
+			if err != nil {
+				return fmt.Errorf("resolving forward %s header %q: %w", name, k, err)
+			}
+			forwardConfig.Headers[k] = resolved
+		}
+	}
+
 	// Litestream credentials cannot use the db secret provider: metadata
 	// replication must be resolvable before the metadata database is opened
 	for name, lsConfig := range config.Litestream {

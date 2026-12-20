@@ -7,6 +7,14 @@ This project uses a date based versioning system for tip releases.
 
 ## [Unreleased]
 
+### Added
+
+- A `[forward.<name>]` entry takes a `headers` map of static headers which are sent on every forward auth request, for example `headers = { "X-Authz-Secret" = '{{secret_from "asm" "example/authz-secret"}}' }`. This lets the auth server verify that the call comes from OpenRun without a shared secret in `auth_url`, where proxy and load balancer access logs record it. The values can be `{{secret ...}}` and `{{secret_from ...}}` references. They are resolved at server startup, so the `db` secret provider cannot be used. The headers are set after the client request headers are copied, so a client cannot override them, and they are sent to the auth server only, not to the app. When `headers` is set, the `Host` of the auth request is the `auth_url` host (or a `Host` set in `headers`) even if `forward_headers` includes `Host`, so that the secret is not sent to a virtual host selected by the client. The original host is in `X-Forwarded-Host` ([#133](https://github.com/openrundev/openrun/issues/133)).
+
+### Security
+
+- The config read APIs (used by `openrun server show-config`) redact every value of a `headers` map, whatever the header name. The `[telemetry]` `headers` values, such as an `Authorization` header for the OTLP collector, were returned in clear before this unless the header name looked like a secret.
+
 ### Fixed
 
 - `api.mcp.destructive_confirm` can now be set through a dynamic config update. It was documented as a dynamic setting, but only the deprecated `mcp.skip_destructive_confirm` was accepted.

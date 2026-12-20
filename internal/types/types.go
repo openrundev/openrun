@@ -1343,6 +1343,11 @@ type ForwardConfig struct {
 	AuthUrl             string   `toml:"auth_url"`              // the auth url to send the GET request to
 	ForwardHeaders      []string `toml:"forward_headers"`       // the headers to forward to the auth url. If empty, all headers are forwarded.
 	CopyResponseHeaders []string `toml:"copy_response_headers"` // the headers to copy from the authserver response to app. Default is none
+	// Headers are static headers sent on every auth request, for example a
+	// shared secret identifying OpenRun to the auth server. Values can be
+	// {{secret_from ...}} references. They are set after the client request
+	// headers are copied, so a client can not override them
+	Headers map[string]string `toml:"headers"`
 }
 
 // PermissionsConfig is the permissions configuration for the server. This overrides the permissions configured in the app metadata.

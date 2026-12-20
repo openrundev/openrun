@@ -202,6 +202,7 @@ Secrets can be accessed using the syntax `{{secret_from "PROVIDER_NAME" "KEY_NAM
   - For password in [git_auth config]({{< ref "/docs/configuration/security/#private-repository-access" >}})
   - For string values in [plugin config]({{< ref "/docs/plugins/overview/#account-linking" >}})
   - For OTLP exporter headers in [telemetry config]({{< ref "/docs/configuration/telemetry/#collector-headers-and-secrets" >}})
+  - For the `headers` values in [forward auth config]({{< ref "/docs/configuration/authentication/#forward-auth" >}})
   - For the `db_connection` and `audit_db_connection` values in the `[metadata]` section
   - For string values in the `[node_config]` section
   - For the credentials (`access_key_id`, `secret_access_key`) in [litestream config]({{< ref "/docs/applications/litestream" >}})

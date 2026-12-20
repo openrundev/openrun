@@ -200,6 +200,7 @@ Forward auth is configured as a named `forward` entry in `openrun.toml`:
 auth_url = "http://authz.internal:8080/check"
 forward_headers = ["Authorization", "Cookie"]
 copy_response_headers = ["Remote-User", "Remote-Email>X-Auth-Email"]
+headers = { "X-Authz-Secret" = '{{secret_from "asm" "example/authz-secret"}}' }
 
 [system]
 forward_auth_timeout_secs = 30
@@ -241,7 +242,16 @@ Client-supplied `Forwarded`, `X-Forwarded-*`, `X-Real-IP`, and `X-Openrun-*` val
 | :--------------------------------- | :-------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `forward_headers`                  | empty: all request headers except hop-by-hop headers are copied | Which original client request headers are copied to the auth request. Set it explicitly when the auth service only needs selected headers such as `Authorization` or `Cookie`                                                                                                       |
 | `copy_response_headers`            | no headers                                                      | Which headers from a successful auth response are copied into the request sent to the app. Use `Source>Target` to rename a header while copying it, as shown with `Remote-Email>X-Auth-Email` above. Headers from deny responses are sent back to the client with the deny response |
+| `headers`                          | no headers                                                      | Static headers sent on every auth request, for example a shared secret which proves to the auth server that the call comes from OpenRun. Values can be `{{secret_from ...}}` references                                                                                           |
 | `system.forward_auth_timeout_secs` | `30` seconds (also when set to zero or less)                    | Timeout for forward auth requests                                                                                                                                                                                                                                                   |
+
+Use `headers` instead of a query parameter in `auth_url` to pass a shared secret to the auth server: URLs are recorded in proxy and load balancer access logs, headers are not. The `headers` values:
+
+- are set after the client request headers are copied, replacing any value the client sent for the same header name. A client cannot override or spoof them. They also take precedence over the `X-Forwarded-*` and `X-Openrun-*` headers set by OpenRun
+- pin the `Host` of the auth request to the `auth_url` host, even when `forward_headers` includes `Host`. A client-selected host could otherwise make a host routing ingress in front of the auth server deliver the secret to another virtual host. The original host is available in `X-Forwarded-Host`. To send a different host, set a static `Host` in `headers`
+- are sent to the auth server only, they are not added to the request passed to the app
+- are resolved once at server startup, so the `db` secret provider cannot be used for them. A secret which fails to resolve stops the server from starting
+- are not logged, and are returned redacted by the config read APIs
 
 ## Client Cert Authentication (mTLS)
 

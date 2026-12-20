@@ -5,9 +5,11 @@ package server
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -383,5 +385,187 @@ func TestForwardAuthClosesBodyBeforeDownstreamHandler(t *testing.T) {
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/app", nil))
 	if !called {
 		t.Fatal("downstream handler was not called")
+	}
+}
+
+func TestForwardAuthMiddlewareSendsStaticHeaders(t *testing.T) {
+	var authHeaders http.Header
+	var authHost string
+	authServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHeaders = r.Header.Clone()
+		authHost = r.Host
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer authServer.Close()
+
+	for name, forwardHeaders := range map[string][]string{
+		"all client headers":      nil,
+		"selected client headers": {"X-Authz-Secret", "Cookie", "Host"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			authHeaders, authHost = nil, ""
+			var upstreamHeaders http.Header
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				upstreamHeaders = r.Header.Clone()
+			})
+
+			req := httptest.NewRequest(http.MethodGet, "http://app.example.com/app", nil)
+			req.Header.Set("X-Authz-Secret", "spoofed")
+			req.Header.Add("X-Authz-Secret", "spoofed2")
+			req.Header.Set("Cookie", "app=1")
+
+			s := newForwardAuthTestServer(nil)
+			handler := s.forwardAuthMiddleware(next, &types.ForwardConfig{
+				AuthUrl:        authServer.URL,
+				ForwardHeaders: forwardHeaders,
+				Headers: map[string]string{
+					"x-authz-secret": "s3cret",
+					"X-Static":       "static-value",
+					"Host":           "authz.internal",
+					"Connection":     "close", // hop-by-hop, not sent
+				},
+			})
+			resp := httptest.NewRecorder()
+			handler.ServeHTTP(resp, req)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", resp.Code, http.StatusOK)
+			}
+
+			if got := authHeaders.Values("X-Authz-Secret"); len(got) != 1 || got[0] != "s3cret" {
+				t.Fatalf("X-Authz-Secret = %v, want only the configured value", got)
+			}
+			assertHeader(t, authHeaders, "X-Static", "static-value")
+			assertHeader(t, authHeaders, "Cookie", "app=1")
+			assertHeader(t, authHeaders, "Connection", "")
+			if authHost != "authz.internal" {
+				t.Fatalf("auth host = %q, want authz.internal", authHost)
+			}
+			// The static headers are for the auth server only, the request
+			// passed to the app is not changed
+			assertHeader(t, upstreamHeaders, "X-Authz-Secret", "spoofed")
+			assertHeader(t, upstreamHeaders, "X-Static", "")
+		})
+	}
+
+	// Without a static Host, the client host copied through forward_headers
+	// is not used when static headers are sent: the auth_url host is
+	t.Run("client host is not sent with static headers", func(t *testing.T) {
+		authURL, err := url.Parse(authServer.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, tc := range map[string]struct {
+			headers  map[string]string
+			wantHost string
+		}{
+			"static headers":    {map[string]string{"X-Authz-Secret": "s3cret"}, authURL.Host},
+			"no static headers": {nil, "other.example.com"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				authHeaders, authHost = nil, ""
+				req := httptest.NewRequest(http.MethodGet, "http://other.example.com/app", nil)
+				s := newForwardAuthTestServer(nil)
+				handler := s.forwardAuthMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), &types.ForwardConfig{
+					AuthUrl:        authServer.URL,
+					ForwardHeaders: []string{"Host"},
+					Headers:        tc.headers,
+				})
+				resp := httptest.NewRecorder()
+				handler.ServeHTTP(resp, req)
+				if resp.Code != http.StatusOK {
+					t.Fatalf("status = %d, want %d", resp.Code, http.StatusOK)
+				}
+				if authHost != tc.wantHost {
+					t.Fatalf("auth host = %q, want %q", authHost, tc.wantHost)
+				}
+				assertHeader(t, authHeaders, "X-Forwarded-Host", "other.example.com")
+			})
+		}
+	})
+}
+
+func TestUpdateConfigSecretsForwardHeaders(t *testing.T) {
+	config := &types.ServerConfig{}
+	config.Forward = map[string]types.ForwardConfig{
+		"example": {AuthUrl: "http://auth.test", Headers: map[string]string{"X-Authz-Secret": `{{secret_from "p" "k"}}`}},
+		"plain":   {AuthUrl: "http://auth.test"},
+	}
+	eval := func(v string) (string, error) {
+		if v == `{{secret_from "p" "k"}}` {
+			return "resolved", nil
+		}
+		return v, nil
+	}
+	if err := updateConfigSecrets(config, eval); err != nil {
+		t.Fatal(err)
+	}
+	if got := config.Forward["example"].Headers["X-Authz-Secret"]; got != "resolved" {
+		t.Fatalf("header = %q, want resolved", got)
+	}
+
+	failing := func(v string) (string, error) {
+		if strings.Contains(v, "secret_from") {
+			return "", errors.New("no such secret")
+		}
+		return v, nil
+	}
+	config.Forward["example"].Headers["X-Authz-Secret"] = `{{secret_from "p" "k"}}`
+	err := updateConfigSecrets(config, failing)
+	if err == nil || !strings.Contains(err.Error(), `forward example header "X-Authz-Secret"`) {
+		t.Fatalf("err = %v, want forward header error", err)
+	}
+}
+
+func TestConfigHeaderValuesAreRedacted(t *testing.T) {
+	values, err := structEntryValues(types.ForwardConfig{
+		AuthUrl: "http://auth.test",
+		Headers: map[string]string{"Authorization": "Bearer abc", "X-Ref": `{{secret_from "p" "k"}}`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	redacted := redactEntryValues(values)
+	headers := redacted["headers"].(map[string]any)
+	if headers["Authorization"] != RedactedValue {
+		t.Fatalf("Authorization = %v, want redacted", headers["Authorization"])
+	}
+	if headers["X-Ref"] != `{{secret_from "p" "k"}}` {
+		t.Fatalf("X-Ref = %v, want the secret reference", headers["X-Ref"])
+	}
+	if redacted["auth_url"] != "http://auth.test" {
+		t.Fatalf("auth_url = %v", redacted["auth_url"])
+	}
+
+	// Flattened settings keys (telemetry.headers)
+	flat := redactEntryValues(map[string]any{"headers.Authorization": "Bearer abc", "endpoint": "http://otel"})
+	if flat["headers.Authorization"] != RedactedValue || flat["endpoint"] != "http://otel" {
+		t.Fatalf("flat = %v", flat)
+	}
+
+	// A placeholder in a headers map keeps the stored value on write
+	restored, err := restoreRedactedConfigValue("headers", map[string]any{"Authorization": RedactedValue},
+		map[string]any{"Authorization": "Bearer abc"}, "forward.f.headers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := restored.(map[string]any)["Authorization"]; got != "Bearer abc" {
+		t.Fatalf("restored = %v", got)
+	}
+
+	// Maps nested deeper under a headers map are redacted and restored too
+	deep := map[string]any{"Headers": map[string]any{"sub": map[string]any{"Authorization": "Bearer abc"}}, "other": map[string]any{"name": "x"}}
+	deepRedacted := redactEntryValues(deep)
+	if got := deepRedacted["Headers"].(map[string]any)["sub"].(map[string]any)["Authorization"]; got != RedactedValue {
+		t.Fatalf("nested Authorization = %v, want redacted", got)
+	}
+	if got := deepRedacted["other"].(map[string]any)["name"]; got != "x" {
+		t.Fatalf("other.name = %v, want x", got)
+	}
+	restored, err = restoreRedactedConfigValue("Headers", deepRedacted["Headers"], deep["Headers"], "node_config.Headers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := restored.(map[string]any)["sub"].(map[string]any)["Authorization"]; got != "Bearer abc" {
+		t.Fatalf("nested restored = %v", got)
 	}
 }
