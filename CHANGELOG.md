@@ -7,6 +7,8 @@ This project uses a date based versioning system for tip releases.
 
 ## [Unreleased]
 
+## [v1.2612.200] - 2026-12-20
+
 ### Added
 
 - `idp_redirect_url` and `state_prefix` on an `[auth.<name>]` entry allow several OpenRun servers to share one identity provider app with a single redirect URI, through a relay which forwards the callbacks. `idp_redirect_url` is sent to the identity provider as the redirect URI in place of the provider's callback URL, and `state_prefix` is put in front of the `state` parameter so that the relay can select the server and provider. The login step and the callback are still served on the callback origin, and the checks of the login are unchanged: the prefix is a routing key only. See "Shared sign-in relay" in the OIDC Advanced Settings docs. Entries without the keys are not affected ([#136](https://github.com/openrundev/openrun/issues/136)).
