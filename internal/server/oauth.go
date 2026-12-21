@@ -4,11 +4,13 @@
 package server
 
 import (
+	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -94,6 +96,17 @@ const preAuthSessionMaxAge = 3600
 // preAuthStateMaxAge is preAuthSessionMaxAge as a duration, for the keystore
 // state row expiry
 const preAuthStateMaxAge = preAuthSessionMaxAge * time.Second
+
+// LOGIN_STATE_KEY holds the keystore key of the pre-login state of a login:
+// in its completion row, and in the session the login created. It ties a
+// duplicate callback of a completed login to the session of that login
+const LOGIN_STATE_KEY = "login_state"
+
+// completedLoginMaxAge is how long a duplicate of the callback of a
+// completed login is sent back to the app (see completedLoginKey). The
+// duplicate comes while the first navigation is still waiting for the app
+// page, which can be an app that is starting
+const completedLoginMaxAge = 5 * time.Minute
 
 // OAuthManager manages the OAuth providers and their configurations (also OIDC)
 type OAuthManager struct {
@@ -723,22 +736,11 @@ func (s *OAuthManager) logoutPrompt(providerName string) string {
 // pendingLoginState returns the pre-login entry (stored by beginLogin, not
 // yet authenticated) the state names for the request's provider
 func (s *OAuthManager) pendingLoginState(r *http.Request, state string) (string, map[string]any, bool) {
-	// The routing prefix of the provider (state_prefix) is not part of the
-	// key. A state without the configured prefix is unknown; one with a
-	// prefix for a provider which has none fails the decoding below
-	if prefix := s.statePrefix(chi.URLParam(r, "provider")); prefix != "" {
-		var hasPrefix bool
-		if state, hasPrefix = strings.CutPrefix(state, prefix); !hasPrefix {
-			return "", nil, false
-		}
-	}
-	sessionId, err := base64.URLEncoding.DecodeString(state)
-	// The state is a keystore key: only a pre-login row of this flow may be
-	// read and consumed through it, never a row of another namespace
-	if err != nil || !strings.HasPrefix(string(sessionId), types.OAUTH_SESSION_KV_PREFIX) {
+	sessionId, ok := s.loginStateKey(chi.URLParam(r, "provider"), state)
+	if !ok {
 		return "", nil, false
 	}
-	stateMap, err := s.db.FetchKV(r.Context(), string(sessionId))
+	stateMap, err := s.db.FetchKV(r.Context(), sessionId)
 	if err != nil {
 		return "", nil, false
 	}
@@ -747,7 +749,89 @@ func (s *OAuthManager) pendingLoginState(r *http.Request, state string) (string,
 	if !ok || auth || provider != chi.URLParam(r, "provider") {
 		return "", nil, false
 	}
-	return string(sessionId), stateMap, true
+	return sessionId, stateMap, true
+}
+
+// loginStateKey returns the keystore key a state of the provider names,
+// false for a state this server did not issue for it
+func (s *OAuthManager) loginStateKey(providerName, state string) (string, bool) {
+	// The routing prefix of the provider (state_prefix) is not part of the
+	// key. A state without the configured prefix is unknown; one with a
+	// prefix for a provider which has none fails the decoding below
+	if prefix := s.statePrefix(providerName); prefix != "" {
+		var hasPrefix bool
+		if state, hasPrefix = strings.CutPrefix(state, prefix); !hasPrefix {
+			return "", false
+		}
+	}
+	sessionId, err := base64.URLEncoding.DecodeString(state)
+	// The state is a keystore key: only a pre-login row of this flow may be
+	// read and consumed through it, never a row of another namespace
+	if err != nil || !strings.HasPrefix(string(sessionId), types.OAUTH_SESSION_KV_PREFIX) {
+		return "", false
+	}
+	return string(sessionId), true
+}
+
+// completedLoginKey is the keystore key of the marker of a completed login,
+// for the key of its pre-login state. The callback leaves the marker when it
+// completes a login, for completedLoginMaxAge.
+//
+// A browser can send the callback of one login twice: the provider's page
+// stays on screen until the app page answers, and a second click there (or
+// a script of the provider's page) navigates to the callback again, which
+// cancels the first navigation. The login is completed by then, so the
+// second callback finds no pending state. With the marker it is sent to the
+// redirect endpoint on the app domain (completedLoginRedirect), which
+// returns the browser to the page the login was started for
+func completedLoginKey(sessionId string) string {
+	return types.OAUTH_LOGIN_DONE_KV_PREFIX + strings.TrimPrefix(sessionId, types.OAUTH_SESSION_KV_PREFIX)
+}
+
+// refused logs why a step of a login was refused. The steps answer an
+// anonymous caller with a 400 which says little, the reason is here
+func (s *OAuthManager) refused(r *http.Request, providerName, step, reason string) {
+	s.Info().Str("provider", providerName).Str("step", step).Str("reason", reason).
+		Str("request_id", system.GetContextRequestId(r.Context())).Msg("login step refused")
+}
+
+// loginFlowFallback returns the root of the host of a post-login url which
+// names a login endpoint of this server, "" for any other url. A login is
+// started for an app page, never for one of these endpoints: returning to
+// the callback would only replay a state which is used up
+func loginFlowFallback(redirectUrl string) string {
+	parsed, err := url.Parse(redirectUrl)
+	if err != nil {
+		return ""
+	}
+	cleaned := path.Clean("/" + parsed.Path)
+	if !strings.HasPrefix(cleaned, types.INTERNAL_URL_PREFIX+"/auth/") && !strings.HasPrefix(cleaned, types.INTERNAL_URL_PREFIX+"/sso/") {
+		return ""
+	}
+	return parsed.Scheme + "://" + parsed.Host + "/"
+}
+
+// returnToApp sends the browser of a completed login to the page the login
+// was started for, and logs the path it is sent to
+func (s *OAuthManager) returnToApp(w http.ResponseWriter, r *http.Request, providerName, step, target string) {
+	// Only the path is logged: the query of the target can hold credentials
+	// (the code and state of a callback url, a token of the app's own)
+	logPath := func(rawUrl string) string {
+		parsed, err := url.Parse(rawUrl)
+		if err != nil {
+			return ""
+		}
+		return truncateForLog(parsed.EscapedPath())
+	}
+	if fallback := loginFlowFallback(target); fallback != "" {
+		s.Warn().Str("provider", providerName).Str("step", step).Str("redirect_path", logPath(target)).
+			Str("request_id", system.GetContextRequestId(r.Context())).Msg("post-login redirect names a login endpoint, returning to the root of the app instead")
+		target = fallback
+	}
+	locationPath := logPath(target)
+	s.Info().Str("provider", providerName).Str("step", step).Str("location_path", locationPath).
+		Str("request_id", system.GetContextRequestId(r.Context())).Msg("login completed, returning to the app")
+	http.Redirect(w, r, target, http.StatusFound)
 }
 
 // providerLogin is the provider login step, on the callback domain: it sets
@@ -859,7 +943,9 @@ func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 	requestId := system.GetContextRequestId(r.Context())
 	sessionId, stateMap, ok := s.pendingLoginState(r, state)
 	if !ok {
-		s.Debug().Str("provider", providerName).Str("request_id", requestId).Msg("callback for an unknown, expired or completed login state")
+		if s.replayedCallback(w, r, providerName, state) {
+			return
+		}
 		loginRetryPage(w, http.StatusBadRequest, loginStateUnknownMessage, "")
 		return
 	}
@@ -878,7 +964,7 @@ func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 	// cookie); this check stops a callback url opened elsewhere before the
 	// code is exchanged
 	if !perLoginCookieMatches(r, bindingCookieName(state), bindingCookieValue(s.bindingKey, providerName, state)) {
-		s.Debug().Str("provider", providerName).Str("request_id", requestId).Msg("callback without the binding cookie of its login state")
+		s.refused(r, providerName, "callback", "binding_cookie_missing")
 		loginRetryPage(w, http.StatusBadRequest, loginStateOtherBrowserMessage, retryUrl)
 		return
 	}
@@ -1056,6 +1142,7 @@ func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 	if completeId == "" {
 		// A duplicate of the callback (a double submit at the provider, a
 		// reload) which lost to the one that completed the login
+		s.refused(r, providerName, "callback", "state_already_used")
 		loginRetryPage(w, http.StatusBadRequest, loginAlreadyCompletedMessage, retryUrl)
 		return
 	}
@@ -1066,6 +1153,112 @@ func (s *OAuthManager) authCallback(w http.ResponseWriter, r *http.Request) {
 	// Redirect to the auth/redirect url on the original app domain, so that the required cookie can be set on the app domain
 	redirectAppDomain := redirectParsed.Scheme + "://" + redirectParsed.Host + types.INTERNAL_URL_PREFIX + "/auth/" + providerName + "/redirect?state=" + completeState
 	http.Redirect(w, r, redirectAppDomain, http.StatusFound)
+}
+
+// replayedCallback handles a callback whose state names no pending login.
+// When the state is the one of a login this server completed a moment ago
+// (completedLoginKey) the browser is sent to the redirect endpoint on the
+// app domain, which returns it to the app, and true is returned. Otherwise
+// the reason is logged and the caller answers
+func (s *OAuthManager) replayedCallback(w http.ResponseWriter, r *http.Request, providerName, state string) bool {
+	sessionId, ok := s.loginStateKey(providerName, state)
+	if !ok {
+		s.refused(r, providerName, "callback", "state_invalid")
+		return false
+	}
+	done, err := s.db.FetchKV(r.Context(), completedLoginKey(sessionId))
+	if err != nil {
+		// Never issued, expired, issued for another provider, or completed
+		// longer ago than completedLoginMaxAge
+		s.refused(r, providerName, "callback", "state_unknown")
+		return false
+	}
+	redirectUrl, _ := stateValueString(done, REDIRECT_URL)
+	redirectParsed, err := url.Parse(redirectUrl)
+	if provider, _ := stateValueString(done, PROVIDER_NAME_KEY); provider != providerName {
+		s.refused(r, providerName, "callback", "provider_mismatch")
+		return false
+	}
+	if err != nil || !completionRedirectAllowed(redirectParsed, s.redirectHostAllowed) {
+		s.refused(r, providerName, "callback", "redirect_host_not_served")
+		return false
+	}
+	s.Info().Str("provider", providerName).Str("request_id", system.GetContextRequestId(r.Context())).
+		Msg("duplicate callback of a completed login, returning the browser to the app")
+	// The state is used up and names nothing but the marker by now. The
+	// redirect endpoint decides on the app domain, where the cookies of the
+	// login are, what this browser gets
+	http.Redirect(w, r, redirectParsed.Scheme+"://"+redirectParsed.Host+oauthLoginCookiePath(providerName)+
+		"?done="+url.QueryEscape(state), http.StatusFound)
+	return true
+}
+
+// completedLoginRedirect is the redirect endpoint for a duplicate callback
+// of a completed login (replayedCallback): it returns the browser to the
+// page the login was started for. No session is minted here. The browser of
+// the login is known by the session the login created, or by its login
+// cookie when the response which set the session never reached it (the page
+// then starts a new login); any other caller holding the state gets the
+// page without the parameters of the original request, like the link of the
+// callback's retry pages. The marker is used once, so a browser which keeps
+// replaying the callback cannot loop
+func (s *OAuthManager) completedLoginRedirect(w http.ResponseWriter, r *http.Request, providerName, state string) {
+	const step = "redirect_completed"
+	sessionId, ok := s.loginStateKey(providerName, state)
+	if !ok {
+		s.refused(r, providerName, step, "state_invalid")
+		loginRetryPage(w, http.StatusBadRequest, loginStateUnknownMessage, "")
+		return
+	}
+	done, err := s.db.FetchKV(r.Context(), completedLoginKey(sessionId))
+	if err != nil {
+		s.refused(r, providerName, step, "state_unknown")
+		loginRetryPage(w, http.StatusBadRequest, loginStateUnknownMessage, "")
+		return
+	}
+	redirectUrl, _ := stateValueString(done, REDIRECT_URL)
+	if provider, _ := stateValueString(done, PROVIDER_NAME_KEY); provider != providerName {
+		s.refused(r, providerName, step, "provider_mismatch")
+		loginRetryPage(w, http.StatusBadRequest, loginStateUnknownMessage, "")
+		return
+	}
+	// Empty when the host is not one this server serves (a domain removed
+	// since the login): no browser is sent there, whatever it holds
+	target := retryLinkWithoutQuery(redirectUrl, s.redirectHostAllowed)
+	if target != "" {
+		if _, loginCookie := checkLoginCookie(r, done); loginCookie || s.sessionOfLogin(r, providerName, sessionId) {
+			target = redirectUrl
+		}
+	}
+	consumed, err := s.db.DeleteKVIfPresent(r.Context(), completedLoginKey(sessionId))
+	if err != nil {
+		http.Error(w, "error deleting state: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !consumed || target == "" {
+		reason := "state_already_used"
+		if consumed {
+			reason = "redirect_host_not_served"
+		}
+		s.refused(r, providerName, step, reason)
+		loginRetryPage(w, http.StatusBadRequest, loginAlreadyCompletedMessage, target)
+		return
+	}
+	s.returnToApp(w, r, providerName, step, target)
+}
+
+// sessionOfLogin reports whether the request carries the authenticated
+// session which the login of the pre-login state key created
+func (s *OAuthManager) sessionOfLogin(r *http.Request, providerName, sessionId string) bool {
+	session, err := s.cookieStore.Get(r, genCookieName(providerName))
+	if err != nil || session == nil {
+		return false
+	}
+	auth, _ := session.Values[AUTH_KEY].(bool)
+	provider, _ := session.Values[PROVIDER_NAME_KEY].(string)
+	loginState, _ := session.Values[LOGIN_STATE_KEY].(string)
+	return auth && provider == providerName && sessionHostMatches(session, r) &&
+		subtle.ConstantTimeCompare([]byte(loginState), []byte(sessionId)) == 1
 }
 
 // completionRedirectAllowed reports whether a stored post-login redirect may
@@ -1099,9 +1292,21 @@ func (s *OAuthManager) rotateLoginState(r *http.Request, sessionId string, state
 		return "", fmt.Errorf("error generating state: %w", err)
 	}
 	completeId := types.OAUTH_SESSION_KV_PREFIX + base64.URLEncoding.EncodeToString(completeKey)
+	// Left for a duplicate of this callback, see completedLoginKey. Without
+	// it the duplicate gets the retry page, the login itself is not affected
+	doneExpireAt := time.Now().Add(completedLoginMaxAge)
+	if err := s.db.StoreKV(r.Context(), completedLoginKey(sessionId), map[string]any{
+		PROVIDER_NAME_KEY: stateMap[PROVIDER_NAME_KEY],
+		REDIRECT_URL:      stateMap[REDIRECT_URL],
+		NONCE_KEY:         stateMap[NONCE_KEY],
+		LOGIN_ID_KEY:      stateMap[LOGIN_ID_KEY],
+	}, &doneExpireAt); err != nil {
+		s.Warn().Err(err).Msg("error storing the completed login marker")
+	}
 	stateMap[AUTH_KEY] = true
 	stateMap[USER_KEY] = userId
 	stateMap[GROUPS_KEY] = groups
+	stateMap[LOGIN_STATE_KEY] = sessionId
 	// The provider session (PKCE verifier, OIDC nonce) is done with
 	delete(stateMap, PROVIDER_SESSION_KEY)
 	expireAt := time.Now().Add(completeTokenMaxAge)
@@ -1182,19 +1387,26 @@ func principalNameEmail(upn string) string {
 // navigate to, so it must not be able to log the user out or to cancel a
 // login in flight
 func (s *OAuthManager) redirect(w http.ResponseWriter, r *http.Request) {
+	const step = "redirect"
+	providerName := chi.URLParam(r, "provider")
+	if done := r.URL.Query().Get("done"); done != "" {
+		s.completedLoginRedirect(w, r, providerName, done)
+		return
+	}
 	state := r.URL.Query().Get("state")
 	if state == "" {
 		http.Error(w, "state is required", http.StatusBadRequest)
 		return
 	}
-	providerName := chi.URLParam(r, "provider")
 	sessionIdBytes, err := base64.URLEncoding.DecodeString(state)
 	if err != nil {
+		s.refused(r, providerName, step, "state_invalid")
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	sessionId := string(sessionIdBytes)
 	if !strings.HasPrefix(sessionId, types.OAUTH_SESSION_KV_PREFIX) {
+		s.refused(r, providerName, step, "state_invalid")
 		http.Error(w, "error matching session state", http.StatusBadRequest)
 		return
 	}
@@ -1203,17 +1415,21 @@ func (s *OAuthManager) redirect(w http.ResponseWriter, r *http.Request) {
 	// in the cookie and then redirect to original url
 	stateMap, err := s.db.FetchKV(r.Context(), sessionId)
 	if err != nil {
+		// Never issued, expired, or used by an earlier request
+		s.refused(r, providerName, step, "state_unknown")
 		loginRetryPage(w, http.StatusBadRequest, loginStateUnknownMessage, "")
 		return
 	}
 
 	auth, ok := stateValueBool(stateMap, AUTH_KEY)
 	if !ok || !auth {
+		s.refused(r, providerName, step, "state_not_completed")
 		http.Error(w, "error matching session, expected auth to be true", http.StatusBadRequest)
 		return
 	}
 	stateProviderName, ok := stateValueString(stateMap, PROVIDER_NAME_KEY)
 	if !ok || stateProviderName != providerName {
+		s.refused(r, providerName, step, "provider_mismatch")
 		http.Error(w, "error matching session state", http.StatusBadRequest)
 		return
 	}
@@ -1221,16 +1437,19 @@ func (s *OAuthManager) redirect(w http.ResponseWriter, r *http.Request) {
 	// (completionRedirectAllowed) before the completion token was issued
 	redirectUrl, ok := stateValueString(stateMap, REDIRECT_URL)
 	if !ok {
+		s.refused(r, providerName, step, "state_incomplete")
 		http.Error(w, "error matching session state", http.StatusBadRequest)
 		return
 	}
 	userID, ok := stateValueString(stateMap, USER_KEY)
 	if !ok {
+		s.refused(r, providerName, step, "state_incomplete")
 		http.Error(w, "error matching session state", http.StatusBadRequest)
 		return
 	}
 	groups, ok := stateValueStringSlice(stateMap, GROUPS_KEY)
 	if !ok {
+		s.refused(r, providerName, step, "state_incomplete")
 		http.Error(w, "error matching session state", http.StatusBadRequest)
 		return
 	}
@@ -1239,6 +1458,7 @@ func (s *OAuthManager) redirect(w http.ResponseWriter, r *http.Request) {
 	// of the row: the completion token alone does not mint a session
 	loginCookie, ok := checkLoginCookie(r, stateMap)
 	if !ok {
+		s.refused(r, providerName, step, "login_cookie_missing")
 		loginCookieMissing(w, redirectUrl, s.redirectHostAllowed)
 		return
 	}
@@ -1253,6 +1473,7 @@ func (s *OAuthManager) redirect(w http.ResponseWriter, r *http.Request) {
 	}
 	if !consumed {
 		// The login cookie matched: this is the browser of the login
+		s.refused(r, providerName, step, "state_already_used")
 		loginRetryPage(w, http.StatusBadRequest, loginAlreadyCompletedMessage, redirectUrl)
 		return
 	}
@@ -1272,11 +1493,14 @@ func (s *OAuthManager) redirect(w http.ResponseWriter, r *http.Request) {
 	if userEmail, ok := stateValueString(stateMap, USER_EMAIL_KEY); ok {
 		session.Values[USER_EMAIL_KEY] = userEmail
 	}
+	if loginState, ok := stateValueString(stateMap, LOGIN_STATE_KEY); ok {
+		session.Values[LOGIN_STATE_KEY] = loginState
+	}
 	markSessionLogin(session, s.getConfig().Security.SessionAbsoluteMaxAge, redirectUrl)
 	if err = session.Save(r, w); err != nil {
 		http.Error(w, "error saving session: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	clearPerLoginCookie(w, loginCookie, oauthLoginCookiePath(providerName), s.config.Security.SessionHttpsOnly)
-	http.Redirect(w, r, redirectUrl, http.StatusFound)
+	s.returnToApp(w, r, providerName, step, redirectUrl)
 }

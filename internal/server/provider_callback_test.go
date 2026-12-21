@@ -465,8 +465,12 @@ func TestOAuthIdpRedirectUrlAndStatePrefix(t *testing.T) {
 	testutil.AssertNoError(t, err)
 	testutil.AssertEqualsString(t, "completion host", "app.example.com", completion.Host)
 	testutil.AssertEqualsString(t, "completion path", types.INTERNAL_URL_PREFIX+"/auth/github_relay/redirect", completion.Path)
-	// The login is used up
-	testutil.AssertEqualsInt(t, "callback replay", http.StatusBadRequest, callback(state).Code)
+	// The login is used up: a replay gets no completion token, it is sent
+	// to the app domain with the spent state, prefix included
+	w = callback(state)
+	testutil.AssertEqualsInt(t, "callback replay", http.StatusFound, w.Code)
+	testutil.AssertEqualsString(t, "callback replay target",
+		"https://app.example.com"+types.INTERNAL_URL_PREFIX+"/auth/github_relay/redirect?done="+url.QueryEscape(state), w.Header().Get("Location"))
 
 	// Bad values are config errors
 	for _, bad := range []types.AuthConfig{

@@ -476,3 +476,109 @@ func TestLoginCookieMissingPage(t *testing.T) {
 		})
 	}
 }
+
+// A browser can send the callback of a login twice (a second click on the
+// provider's page while the app page is still loading). The duplicate finds
+// the login completed: it is returned to the page the login was started
+// for, once, instead of getting an error (openrundev/openrun#130)
+func TestOAuthDuplicateCallbackReturnsToApp(t *testing.T) {
+	const appURL = "https://app.example.com/a?doc=1"
+	const doneURL = "https://app.example.com/_openrun/auth/github/redirect?done="
+	callbackOf := func(tab *oauthTab) string {
+		return "https://callback.example.com/_openrun/auth/github/callback?code=" + tab.code + "&state=" + url.QueryEscape(tab.state)
+	}
+
+	t.Run("after the session was set", func(t *testing.T) {
+		_, db, idp, routes, app := concurrentOAuthFixture(t)
+		browser := newTestBrowser(t)
+		tab := startOAuthTab(t, browser, db, idp, routes, app, appURL, "jane")
+		w := finishOAuthTab(t, browser, routes, app, tab)
+		testutil.AssertEqualsString(t, "signed in user", "github:jane@example.com", w.Header().Get("X-User"))
+
+		w = browser.navigate(routes, callbackOf(tab))
+		testutil.AssertEqualsInt(t, "duplicate callback", http.StatusFound, w.Code)
+		testutil.AssertEqualsString(t, "to the app domain", doneURL+url.QueryEscape(tab.state), w.Header().Get("Location"))
+		w = browser.navigate(routes, w.Header().Get("Location"))
+		testutil.AssertEqualsInt(t, "completed redirect", http.StatusFound, w.Code)
+		testutil.AssertEqualsString(t, "the page the login was started for", appURL, w.Header().Get("Location"))
+		if len(w.Result().Cookies()) != 0 {
+			t.Fatalf("the completed redirect set cookies: %v", w.Result().Cookies())
+		}
+		w = browser.navigate(app, appURL)
+		testutil.AssertEqualsString(t, "still signed in", "github:jane@example.com", w.Header().Get("X-User"))
+
+		// Once: a browser which keeps replaying the callback gets the page
+		w = browser.navigate(routes, callbackOf(tab))
+		assertRetryPage(t, w, "this login has expired or was already completed", "")
+		w = browser.navigate(routes, doneURL+url.QueryEscape(tab.state))
+		assertRetryPage(t, w, "this login has expired or was already completed", "")
+	})
+
+	// The first navigation was cancelled before the redirect endpoint
+	// answered: the browser still holds the login cookie, and no session
+	t.Run("before the session was set", func(t *testing.T) {
+		_, db, idp, routes, app := concurrentOAuthFixture(t)
+		browser := newTestBrowser(t)
+		tab := startOAuthTab(t, browser, db, idp, routes, app, appURL, "jane")
+		w := browser.navigate(routes, callbackOf(tab))
+		testutil.AssertEqualsInt(t, "callback", http.StatusFound, w.Code)
+
+		w = browser.navigate(routes, callbackOf(tab))
+		testutil.AssertEqualsInt(t, "duplicate callback", http.StatusFound, w.Code)
+		w = browser.navigate(routes, w.Header().Get("Location"))
+		testutil.AssertEqualsInt(t, "completed redirect", http.StatusFound, w.Code)
+		testutil.AssertEqualsString(t, "the page the login was started for", appURL, w.Header().Get("Location"))
+		// No session was minted: the page starts a new login
+		w = browser.navigate(app, appURL)
+		testutil.AssertEqualsString(t, "not signed in", "", w.Header().Get("X-User"))
+		testutil.AssertEqualsInt(t, "new login", http.StatusFound, w.Code)
+	})
+
+	// Someone else holding the state: no session, and not the parameters of
+	// the original request
+	t.Run("another browser", func(t *testing.T) {
+		_, db, idp, routes, app := concurrentOAuthFixture(t)
+		browser, other := newTestBrowser(t), newTestBrowser(t)
+		tab := startOAuthTab(t, browser, db, idp, routes, app, appURL, "jane")
+		finishOAuthTab(t, browser, routes, app, tab)
+		// The other browser has a session of its own with the provider
+		otherTab := startOAuthTab(t, other, db, idp, routes, app, "https://app.example.com/b", "mallory")
+		finishOAuthTab(t, other, routes, app, otherTab)
+
+		w := other.navigate(routes, callbackOf(tab))
+		testutil.AssertEqualsInt(t, "duplicate callback", http.StatusFound, w.Code)
+		w = other.navigate(routes, w.Header().Get("Location"))
+		testutil.AssertEqualsInt(t, "completed redirect", http.StatusFound, w.Code)
+		testutil.AssertEqualsString(t, "without the query", "https://app.example.com/a", w.Header().Get("Location"))
+		w = other.navigate(app, appURL)
+		testutil.AssertEqualsString(t, "own session only", "github:mallory@example.com", w.Header().Get("X-User"))
+	})
+}
+
+func TestLoginFlowFallback(t *testing.T) {
+	for _, tc := range []struct{ redirect, want string }{
+		{"https://app.example.com/a/b?x=1", ""},
+		{"https://app.example.com/", ""},
+		{"https://app.example.com/_openrun/oauth/authorize?x=1", ""},
+		{"https://app.example.com/_openrun/auth/github/callback?code=c&state=s", "https://app.example.com/"},
+		{"https://app.example.com//_openrun/auth/github/redirect?state=s", "https://app.example.com/"},
+		{"https://app.example.com/_openrun/sso/saml_okta/acs", "https://app.example.com/"},
+	} {
+		testutil.AssertEqualsString(t, tc.redirect, tc.want, loginFlowFallback(tc.redirect))
+	}
+}
+
+// The host of a completed login is checked again when its duplicate callback
+// is returned to the app: the browser of the login is not sent to a host
+// this server stopped serving
+func TestOAuthDuplicateCallbackHostNoLongerServed(t *testing.T) {
+	manager, db, idp, routes, app := concurrentOAuthFixture(t)
+	browser := newTestBrowser(t)
+	tab := startOAuthTab(t, browser, db, idp, routes, app, "https://app.example.com/a?doc=1", "jane")
+	finishOAuthTab(t, browser, routes, app, tab)
+
+	manager.redirectHostAllowed = func(string) bool { return false }
+	w := browser.navigate(routes, "https://app.example.com/_openrun/auth/github/redirect?done="+url.QueryEscape(tab.state))
+	assertRetryPage(t, w, "login already completed", "")
+	testutil.AssertEqualsString(t, "no redirect", "", w.Header().Get("Location"))
+}

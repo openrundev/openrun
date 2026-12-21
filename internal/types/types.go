@@ -2339,8 +2339,12 @@ type SAMLConfig struct {
 }
 
 const (
-	SAML_SESSION_KV_PREFIX      = "saml_session:"
-	OAUTH_SESSION_KV_PREFIX     = "oauth_session:"
+	SAML_SESSION_KV_PREFIX  = "saml_session:"
+	OAUTH_SESSION_KV_PREFIX = "oauth_session:"
+	// OAUTH_LOGIN_DONE_KV_PREFIX rows mark a login state the callback has
+	// completed, for a short time: a duplicate of the callback is sent back
+	// to the app instead of failing. They hold no identity and mint nothing
+	OAUTH_LOGIN_DONE_KV_PREFIX  = "oauth_login_done:"
 	FORM_LOGIN_KV_PREFIX        = "form_login:"
 	HTTP_SESSION_KV_PREFIX      = "http_session:"
 	OAUTH_CODE_KV_PREFIX        = "oauth_code:" // pending OAuth authorization codes (AS)

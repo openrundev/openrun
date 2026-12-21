@@ -807,12 +807,17 @@ func TestOAuthCallbackRotatesState(t *testing.T) {
 		t.Fatal("rejected redirect issued a session cookie")
 	}
 
-	// 3. Replaying the callback with the consumed state fails and does not
-	// mint a second completion token
+	// 3. Replaying the callback with the consumed state does not mint a
+	// second completion token: it is sent to the app domain with the spent
+	// state (the duplicate callback of a completed login), which mints
+	// nothing
 	w = httptest.NewRecorder()
 	manager.authCallback(w, callback())
-	if w.Code == http.StatusFound {
-		t.Fatal("replayed callback accepted")
+	testutil.AssertEqualsInt(t, "replayed callback", http.StatusFound, w.Code)
+	testutil.AssertEqualsString(t, "replayed callback target",
+		"https://app.example.com"+types.INTERNAL_URL_PREFIX+"/auth/github/redirect?done="+url.QueryEscape(preAuthState), w.Header().Get("Location"))
+	if len(w.Result().Cookies()) != 0 {
+		t.Fatalf("replayed callback set cookies: %v", w.Result().Cookies())
 	}
 	keys := 0
 	for key := range db.store {

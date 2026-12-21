@@ -7,6 +7,14 @@ This project uses a date based versioning system for tip releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- An OAuth/OIDC login no longer ends on an error page when the browser sends the provider's callback a second time after the login has completed, for example on a second click on the identity provider's page while the app page is still loading. The repeated callback got a 400 (`this login has expired or was already completed`) and the page the user asked for did not load. For five minutes after a login completes, a repeat of its callback is now sent back to the page the login was started for, once. No session is created by the repeat. The browser which did the login returns to the original URL, any other caller holding the `state` gets the page without its query parameters ([#130](https://github.com/openrundev/openrun/issues/130)).
+
+### Changed
+
+- A refused OAuth/OIDC callback or redirect step is logged at info level as `login step refused` with a `reason` (`state_invalid`, `state_unknown`, `state_already_used`, `binding_cookie_missing`, `login_cookie_missing`, `provider_mismatch`, `redirect_host_not_served` and others), and a completed login is logged as `login completed, returning to the app` with the path it returns to (`location_path`, without the query). The reason for a 400 from these steps was logged at debug level only before this ([#130](https://github.com/openrundev/openrun/issues/130)).
+
 ## [v1.2612.200] - 2026-12-20
 
 ### Added
