@@ -7,6 +7,8 @@ This project uses a date based versioning system for tip releases.
 
 ## [Unreleased]
 
+## [v1.2612.210] - 2026-12-21
+
 ### Added
 
 - `client_auth` on an `[auth.oidc_<name>]` entry lets the provider authenticate to the IdP's token endpoint with a client assertion instead of a client secret. `client_auth = "private_key_jwt"` signs a new assertion for every token request with the key in `private_key_file` (`aud` is the token endpoint, with a unique `jti` and a five minute expiry); `key_id` sets the `kid` header, `certificate_file` the `x5t#S256` thumbprint header which Microsoft Entra ID needs, and `signing_alg` selects `PS256` in place of `RS256` for an RSA key. `client_auth = "client_assertion"` sends a federated token read from `client_assertion_file` for every request (workload identity federation). No `secret` is set with either, and entries which use a client secret are unchanged. The three file options can be set in the static `openrun.toml` only, not through a dynamic config update. See "Authenticating without a client secret" in the OIDC advanced settings docs ([#135](https://github.com/openrundev/openrun/issues/135)).
