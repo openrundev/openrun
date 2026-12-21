@@ -45,6 +45,10 @@ type oidcProvider struct {
 	// identity is always taken from, in place of the email claim (see
 	// FetchUser). Empty for the default, the email claim
 	emailClaim string
+	// assertion authenticates the provider to the token endpoint in place
+	// of a client secret (client_auth private_key_jwt or client_assertion).
+	// Nil for a client secret
+	assertion *oidcClientAssertion
 }
 
 // oidcEmailDroppedKey is set in the user's RawData by FetchUser when the
@@ -183,8 +187,9 @@ const oidcFetchTimeout = 30 * time.Second
 // client used for the discovery fetch is kept for every later call to the
 // provider (JWKS, token, userinfo): with allowPrivate false it refuses
 // private or local targets, since discovery_url is config:update settable
-// and the document names the other endpoints
-func newOIDCProvider(key, secret, callbackURL, discoveryURL string, scopes []string, allowPrivate, trustUnverifiedEmail, ignoreEmailVerifiedFalse bool, emailClaim string) (*oidcProvider, error) {
+// and the document names the other endpoints. With an assertion (and no
+// secret) the provider authenticates to the token endpoint with it
+func newOIDCProvider(key, secret, callbackURL, discoveryURL string, scopes []string, allowPrivate, trustUnverifiedEmail, ignoreEmailVerifiedFalse bool, emailClaim string, assertion *oidcClientAssertion) (*oidcProvider, error) {
 	client := ssoHTTPClient("OIDC provider", allowPrivate, oidcFetchTimeout)
 	resp, err := client.Get(discoveryURL)
 	if err != nil {
@@ -239,19 +244,35 @@ func newOIDCProvider(key, secret, callbackURL, discoveryURL string, scopes []str
 	if !slices.Contains(scopes, oidc.ScopeOpenID) {
 		scopes = append(scopes, oidc.ScopeOpenID)
 	}
+	endpoint := provider.Endpoint()
+	if assertion != nil {
+		// The client id goes in the request body with the assertion. The
+		// default would first try HTTP Basic with an empty secret
+		endpoint.AuthStyle = oauth2.AuthStyleInParams
+		// RFC 7523 section 3: the token endpoint is the assertion audience
+		assertion.audience = endpoint.TokenURL
+	}
 	return &oidcProvider{
 		name: "oidc", ctx: ctx, provider: provider,
 		verifier:             provider.Verifier(&oidc.Config{ClientID: key}),
-		config:               oauth2.Config{ClientID: key, ClientSecret: secret, RedirectURL: callbackURL, Endpoint: provider.Endpoint(), Scopes: scopes},
+		config:               oauth2.Config{ClientID: key, ClientSecret: secret, RedirectURL: callbackURL, Endpoint: endpoint, Scopes: scopes},
 		trustUnverifiedEmail: trustUnverifiedEmail, ignoreEmailVerifiedFalse: ignoreEmailVerifiedFalse, emailClaim: emailClaim,
+		assertion: assertion,
 	}, nil
 }
 
-func (p *oidcProvider) Name() string                { return p.name }
-func (p *oidcProvider) SetName(name string)         { p.name = name }
-func (p *oidcProvider) Debug(bool)                  {}
-func (p *oidcProvider) RefreshTokenAvailable() bool { return true }
+func (p *oidcProvider) Name() string        { return p.name }
+func (p *oidcProvider) SetName(name string) { p.name = name }
+func (p *oidcProvider) Debug(bool)          {}
+
+// RefreshTokenAvailable is false with a client assertion: the oauth2 token
+// source cannot add one to the refresh request. OpenRun does not refresh
+// the IdP's tokens, the login only reads the identity
+func (p *oidcProvider) RefreshTokenAvailable() bool { return p.assertion == nil }
 func (p *oidcProvider) RefreshToken(refreshToken string) (*oauth2.Token, error) {
+	if p.assertion != nil {
+		return nil, fmt.Errorf("OIDC token refresh is not supported with a client assertion")
+	}
 	return p.config.TokenSource(p.ctx, &oauth2.Token{RefreshToken: refreshToken}).Token()
 }
 
@@ -292,7 +313,16 @@ func (s *oidcSession) Authorize(provider goth.Provider, params goth.Params) (str
 	}
 	// Only the code comes from the callback. In particular, redirect_uri and
 	// code_verifier must never override the values bound to this login.
-	token, err := p.config.Exchange(p.ctx, params.Get("code"), oauth2.VerifierOption(s.Verifier))
+	options := []oauth2.AuthCodeOption{oauth2.VerifierOption(s.Verifier)}
+	if p.assertion != nil {
+		// A new assertion for each token request, never a client secret
+		assertionOptions, err := p.assertion.exchangeOptions()
+		if err != nil {
+			return "", err
+		}
+		options = append(options, assertionOptions...)
+	}
+	token, err := p.config.Exchange(p.ctx, params.Get("code"), options...)
 	if err != nil {
 		return "", err
 	}

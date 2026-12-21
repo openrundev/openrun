@@ -361,6 +361,9 @@ The config details depend on the provider type. The `key` is generally the Clien
 | `oidc`   | `trust_unverified_email` (optional)      | `true` makes the ID token's email the user identity when the IdP sends no `email_verified` claim at all. An explicit `false` still drops the email. For a single-tenant IdP whose admins own the email attribute only; see [Identity providers that do not send `email_verified`]({{< ref "docs/configuration/authenticationoidc/#identity-providers-that-do-not-send-email_verified" >}}) |
 | `oidc`   | `ignore_email_verified_false` (optional) | `true` treats `email_verified: false` as if the claim was not sent, and makes the ID token's email the user identity. It includes the behavior of `trust_unverified_email`. For a single-tenant IdP that sends `false` for every user, such as Okta for an app from the Okta Integration Network                                                     |
 | `oidc`   | `email_claim` (optional)                 | The ID token claim the email identity is taken from, in place of `email`, for example `upn`. For a single-tenant IdP that sends no `email` claim for some users; see [Identity providers that send no `email` claim]({{< ref "docs/configuration/authenticationoidc/#identity-providers-that-send-no-email-claim" >}}) |
+| `oidc`   | `client_auth` (optional)                 | How OpenRun authenticates to the IdP's token endpoint: `client_secret` (default), `private_key_jwt` or `client_assertion`. With the last two no `secret` is set; see [Authenticating without a client secret]({{< ref "docs/configuration/authenticationoidc/#authenticating-without-a-client-secret" >}}) |
+| `oidc`   | `private_key_file`, `key_id`, `certificate_file`, `signing_alg` | The signing key and assertion headers for `client_auth = "private_key_jwt"` |
+| `oidc`   | `client_assertion_file`                  | The file holding the federated token for `client_auth = "client_assertion"` |
 
 {{<callout type="warning" >}}
 The first time a new provider is added, it is important to manually verify an app, to verify if the required authentication restrictions are in place. For example, with google, any valid google user can log in, including gmail.com accounts. The `hosted_domain` config has to be used to restrict this.
@@ -392,7 +395,7 @@ How OIDC logins are validated:
 
 The `oidc` provider type is stricter than the named providers (`google`, `github`, ...): those are known IdPs whose email semantics are known (GitHub API emails are verified, Google sends `verified_email`, the `azuread` provider derives the email from the verified principal name), while `oidc` talks to an unknown IdP, so an address without a verification claim is not trusted by default.
 
-The settings for identity providers which send no `email_verified` claim or no `email` claim (`trust_unverified_email`, `ignore_email_verified_false`, `email_claim`, Microsoft Entra ID's `xms_edov`), and for a shared sign-in relay, are on the [OIDC advanced settings]({{< ref "docs/configuration/authenticationoidc" >}}) page.
+The settings for identity providers which send no `email_verified` claim or no `email` claim (`trust_unverified_email`, `ignore_email_verified_false`, `email_claim`, Microsoft Entra ID's `xms_edov`), for authenticating to the IdP without a client secret (`client_auth`), and for a shared sign-in relay, are on the [OIDC advanced settings]({{< ref "docs/configuration/authenticationoidc" >}}) page.
 
 ## SAML
 

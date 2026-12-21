@@ -382,6 +382,20 @@ func TestManagerCreateSessionValidationAndFailureLifecycle(t *testing.T) {
 	delete(manager.live, session.Id)
 	manager.mu.Unlock()
 
+	// The session is already in the error status from the first launch, so
+	// waiting for that status would return at once, with the resume's
+	// launch goroutine still writing to the metadata db while the test's
+	// temp dirs are removed. Move the status off error first: the wait
+	// then ends only when this launch has failed and persisted its status,
+	// which is the goroutine's last write
+	failed, err := manager.GetSession(ctx, session.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed.Status = types.BuilderSessionDetached
+	if err := manager.UpdateSessionInfo(ctx, failed); err != nil {
+		t.Fatalf("UpdateSessionInfo: %v", err)
+	}
 	if err := manager.ResumeSession(ctx, session.Id, session.UserID); err != nil {
 		t.Fatalf("resume failed session: %v", err)
 	}

@@ -1,15 +1,16 @@
 ---
-title: "OIDC Advanced Settings: Email Identity and Shared Sign-in Relay"
+title: "OIDC Advanced Settings: Email Identity, Client Assertions and Shared Sign-in Relay"
 linkTitle: "OIDC Advanced Settings"
 weight: 410
-description: "Advanced OpenID Connect settings in OpenRun: identity providers that send no email_verified or email claim (Microsoft Entra ID, Okta, ADFS, Keycloak), trust_unverified_email, ignore_email_verified_false, email_claim, and a shared sign-in relay for several servers."
-summary: "OIDC settings for identity providers with non-standard email claims, and for a shared sign-in relay"
+description: "Advanced OpenID Connect settings in OpenRun: identity providers that send no email_verified or email claim (Microsoft Entra ID, Okta, ADFS, Keycloak), trust_unverified_email, ignore_email_verified_false, email_claim, authenticating to the IdP with a client assertion instead of a client secret (private_key_jwt, workload identity federation), and a shared sign-in relay for several servers."
+summary: "OIDC settings for identity providers with non-standard email claims, for a client assertion in place of a client secret, and for a shared sign-in relay"
 ---
 
 The common OAuth and OIDC configuration is on the [App Authentication]({{< ref "docs/configuration/authentication/#openid-connect-oidc" >}}) page, and most setups need nothing more. This page covers the settings which are needed only for some identity providers and deployments:
 
 - The IdP sends no `email_verified` claim, or sends `false` for every user: [Identity providers that do not send `email_verified`]({{< ref "#identity-providers-that-do-not-send-email_verified" >}}).
 - The IdP sends no `email` claim for some users: [Identity providers that send no `email` claim]({{< ref "#identity-providers-that-send-no-email-claim" >}}).
+- OpenRun should hold no client secret for the IdP: [Authenticating without a client secret]({{< ref "#authenticating-without-a-client-secret" >}}).
 - Several OpenRun servers share one identity provider app: [Shared sign-in relay]({{< ref "#shared-sign-in-relay" >}}).
 
 ## Identity providers that do not send `email_verified`
@@ -100,6 +101,47 @@ For Entra guests, do not add the `include_externally_authenticated_upn_without_h
 {{<callout type="warning" >}}
 **Switching from subject to email identities.** Adding `xms_edov` or enabling `trust_unverified_email`, `ignore_email_verified_false` or `email_claim` changes a user's identity at their next login from `<provider>:<sub>` to `<provider>:<email>`. That string is the RBAC user id, the `X-Openrun-User` header (and `X-Openrun-User-Stripped` without the prefix) and the audit log user. `X-Openrun-User-Id` carries the `sub` claim and `X-Openrun-User-Email` the bare address; the subject header does not change, and the email header is empty while the email is dropped. List both forms in grants during the switch, `"users": ["oidc_entra:abc123", "oidc_entra:alice@corp.example"]`, and remove the subject form once the login log stops reporting dropped emails. App data keyed on the subject identity can be re-keyed using the Starlark `UserSubject` value, which is the same before and after. A bare address in a grant never matches: the provider prefix is part of the identity.
 {{</callout>}}
+
+## Authenticating without a client secret
+
+By default an `oidc` provider authenticates to the IdP's token endpoint with the client `secret`. The `client_auth` option replaces the secret with a client assertion, a short-lived signed JWT ([RFC 7523](https://datatracker.ietf.org/doc/html/rfc7523)), so that OpenRun holds no client secret which can leak or expire. This matters most where the secret is good for more than the sign-in, such as a Microsoft Entra ID app registration whose credentials carry all the permissions of the app.
+
+**`private_key_jwt`.** OpenRun signs the assertion itself, with a private key whose public key or certificate is registered with the IdP:
+
+```toml {filename="openrun.toml"}
+[auth.oidc_entra]
+key = "CLIENT_ID"
+discovery_url = "https://login.microsoftonline.com/TENANT_ID/v2.0/.well-known/openid-configuration"
+client_auth = "private_key_jwt"
+private_key_file = "/etc/openrun/oidc_entra.key"
+certificate_file = "/etc/openrun/oidc_entra.crt" # Entra: sends the x5t#S256 thumbprint
+signing_alg = "PS256"                            # Entra documents PS256
+# key_id = "KEY_ID"                              # Okta and others: the kid of the registered key
+```
+
+- `private_key_file` is a PEM private key, RSA (2048 bits or more) or EC, not encrypted. It is read when the provider is loaded.
+- `certificate_file` is the PEM certificate of that key. Its SHA-256 thumbprint is sent as the `x5t#S256` header, which is how Entra finds the certificate uploaded to the app registration.
+- `key_id` is sent as the `kid` header, for an IdP which registers a public key (a JWKS) instead of a certificate.
+- `signing_alg` is `RS256` (default) or `PS256` for an RSA key. An EC key signs with the algorithm of its curve (`ES256`, `ES384`, `ES512`).
+- A new assertion is signed for every token request: `iss` and `sub` are the client id, `aud` is the token endpoint, it has a unique `jti` and expires after five minutes.
+
+**`client_assertion`.** The assertion is a token issued by another party, which the IdP is configured to trust for the app: workload identity federation. OpenRun then holds no long-lived credential at all. The token is read from a file for every token request, since its issuer rotates it:
+
+```toml {filename="openrun.toml"}
+[auth.oidc_entra]
+key = "CLIENT_ID"
+discovery_url = "https://login.microsoftonline.com/TENANT_ID/v2.0/.well-known/openid-configuration"
+client_auth = "client_assertion"
+client_assertion_file = "/var/run/secrets/azure/tokens/azure-identity-token"
+```
+
+For Entra, add a federated identity credential to the app registration which names the issuer and subject of the token. On Kubernetes this is a projected service account token, with the audience Entra expects (`api://AzureADTokenExchange` by default). OpenRun sends the file contents as they are, so the issuer, audience and lifetime are those of the token. A file which does not hold a JWT (three base64url segments, with a JSON header and payload) is not sent.
+
+Notes for both:
+
+- `secret` must not be set, and the options are for `oidc` providers only.
+- The file paths must be absolute. `private_key_file`, `certificate_file` and `client_assertion_file` can be set in the static `openrun.toml` only, not through a dynamic config update: an entry which sets one is refused. The provider can otherwise be managed dynamically as before when it uses a client secret.
+- The token request carries `client_id`, `client_assertion` and `client_assertion_type`, and no `client_secret` or `Authorization` header.
 
 ## Shared sign-in relay
 

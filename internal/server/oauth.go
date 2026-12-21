@@ -269,8 +269,12 @@ func (s *OAuthManager) buildProvider(providerName string, auth types.AuthConfig,
 	secret := auth.Secret
 	scopes := auth.Scopes
 
-	if providerName == "" || key == "" || secret == "" {
-		return nil, fmt.Errorf("provider, key, and secret must be set for each auth provider")
+	if providerName == "" || key == "" {
+		if providerName != "" && auth.ClientAuth != "" && auth.ClientAuth != oidcClientAuthSecret {
+			// No secret is set with a client assertion
+			return nil, fmt.Errorf("auth provider %s: key (the client id) must be set", providerName)
+		}
+		return nil, errAuthSecretRequired
 	}
 
 	callbackBase, err := providerCallbackBase(auth.CallbackUrl, serverCallbackUrl)
@@ -291,6 +295,16 @@ func (s *OAuthManager) buildProvider(providerName string, auth types.AuthConfig,
 	}
 	providerSplit := strings.SplitN(providerName, PROVIDER_NAME_DELIMITER, 2)
 	providerType := providerSplit[0]
+
+	// The secret is required unless an oidc entry authenticates to the
+	// token endpoint with a client assertion (client_auth)
+	assertion, err := newOIDCClientAssertion(providerType, auth)
+	if err != nil {
+		if errors.Is(err, errAuthSecretRequired) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("auth provider %s: %w", providerName, err)
+	}
 
 	if auth.TrustUnverifiedEmail && providerType != "oidc" {
 		// The goth providers already trust an address without a claim
@@ -355,7 +369,7 @@ func (s *OAuthManager) buildProvider(providerName string, auth types.AuthConfig,
 		if auth.DiscoveryUrl == "" {
 			return nil, fmt.Errorf("discovery_url is required for OIDC provider")
 		}
-		op, err := newOIDCProvider(key, secret, callbackUrl, auth.DiscoveryUrl, scopes, ssoAllowPrivateHosts(s.config), auth.TrustUnverifiedEmail, auth.IgnoreEmailVerifiedFalse, auth.EmailClaim)
+		op, err := newOIDCProvider(key, secret, callbackUrl, auth.DiscoveryUrl, scopes, ssoAllowPrivateHosts(s.config), auth.TrustUnverifiedEmail, auth.IgnoreEmailVerifiedFalse, auth.EmailClaim, assertion)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create OIDC provider: %w", err)
 		}

@@ -1329,6 +1329,29 @@ type AuthConfig struct {
 	// an xms_edov false still drops it. For a single-tenant IdP whose
 	// admins own the attribute
 	EmailClaim string `toml:"email_claim"`
+	// ClientAuth (oidc only) is how the provider authenticates to the IdP's
+	// token endpoint: "client_secret" (default, the Secret), "private_key_jwt"
+	// (an assertion signed with PrivateKeyFile, RFC 7523) or
+	// "client_assertion" (a federated token read from ClientAssertionFile).
+	// With the last two no Secret is set
+	ClientAuth string `toml:"client_auth"`
+	// PrivateKeyFile is the PEM private key (RSA or EC, not encrypted) which
+	// signs the private_key_jwt assertions. Static config only
+	PrivateKeyFile string `toml:"private_key_file"`
+	// KeyId is the kid header of the private_key_jwt assertions, the id the
+	// IdP knows the public key by
+	KeyId string `toml:"key_id"`
+	// CertificateFile is the PEM certificate of the PrivateKeyFile key. Its
+	// SHA-256 thumbprint is sent as the x5t#S256 header, which is how
+	// Microsoft Entra ID selects the certificate. Static config only
+	CertificateFile string `toml:"certificate_file"`
+	// SigningAlg is the private_key_jwt signing algorithm: RS256 (default)
+	// or PS256 for an RSA key. An EC key signs with its curve's algorithm
+	SigningAlg string `toml:"signing_alg"`
+	// ClientAssertionFile holds the JWT sent as the client assertion for
+	// client_auth "client_assertion", read for every token request since
+	// its issuer rotates it (a workload identity token). Static config only
+	ClientAssertionFile string `toml:"client_assertion_file"`
 	// CallbackUrl overrides security.callback_url for this provider only:
 	// the origin (scheme://host[:port], no path) its login and callback
 	// endpoints are served on and the redirect URI sent to the identity

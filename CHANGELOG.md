@@ -7,6 +7,10 @@ This project uses a date based versioning system for tip releases.
 
 ## [Unreleased]
 
+### Added
+
+- `client_auth` on an `[auth.oidc_<name>]` entry lets the provider authenticate to the IdP's token endpoint with a client assertion instead of a client secret. `client_auth = "private_key_jwt"` signs a new assertion for every token request with the key in `private_key_file` (`aud` is the token endpoint, with a unique `jti` and a five minute expiry); `key_id` sets the `kid` header, `certificate_file` the `x5t#S256` thumbprint header which Microsoft Entra ID needs, and `signing_alg` selects `PS256` in place of `RS256` for an RSA key. `client_auth = "client_assertion"` sends a federated token read from `client_assertion_file` for every request (workload identity federation). No `secret` is set with either, and entries which use a client secret are unchanged. The three file options can be set in the static `openrun.toml` only, not through a dynamic config update. See "Authenticating without a client secret" in the OIDC advanced settings docs ([#135](https://github.com/openrundev/openrun/issues/135)).
+
 ### Fixed
 
 - An OAuth/OIDC login no longer ends on an error page when the browser sends the provider's callback a second time after the login has completed, for example on a second click on the identity provider's page while the app page is still loading. The repeated callback got a 400 (`this login has expired or was already completed`) and the page the user asked for did not load. For five minutes after a login completes, a repeat of its callback is now sent back to the page the login was started for, once. No session is created by the repeat. The browser which did the login returns to the original URL, any other caller holding the `state` gets the page without its query parameters ([#130](https://github.com/openrundev/openrun/issues/130)).

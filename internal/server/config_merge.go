@@ -395,6 +395,11 @@ func validateConfigEntry(section, name string, values map[string]any) error {
 		return fmt.Errorf("unknown config fields: %s", strings.Join(unknown, ", "))
 	}
 
+	if section == "auth" {
+		if err := checkAuthEntryStaticOnly(values); err != nil {
+			return err
+		}
+	}
 	if section == "builder_agent" {
 		// The agent type comes from the entry name; a name that infers no
 		// type would only fail at session start, so reject it here
@@ -896,6 +901,21 @@ func mergeDynamicConfig(logger *types.Logger, static *types.ServerConfig,
 				return nil, err
 			}
 		}
+	}
+
+	if len(entries["auth"]) > 0 {
+		// The file path fields of an auth entry are static config only. A
+		// persisted entry which sets one must not apply
+		auths := make(map[string]map[string]any, len(entries["auth"]))
+		for name, values := range entries["auth"] {
+			if err := checkAuthEntryStaticOnly(values); err != nil {
+				logger.Warn().Err(err).Msgf("dynamic config entry [auth.%s] ignored", name)
+				continue
+			}
+			auths[name] = values
+		}
+		entries = maps.Clone(entries)
+		entries["auth"] = auths
 	}
 
 	if len(entries["builder_agent"]) > 0 {

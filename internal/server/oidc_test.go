@@ -312,7 +312,7 @@ func TestOIDCDiscoveryIssuerMustMatchURL(t *testing.T) {
 	}))
 	defer ts.Close()
 	build := func(discoveryURL string) error {
-		_, err := newOIDCProvider("client", "secret", "https://app.example/cb", discoveryURL, nil, true, false, false, "")
+		_, err := newOIDCProvider("client", "secret", "https://app.example/cb", discoveryURL, nil, true, false, false, "", nil)
 		return err
 	}
 	issuer = ts.URL
