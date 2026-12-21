@@ -1140,10 +1140,16 @@ func TestAppConcurrentLoginsOIDC(t *testing.T) {
 			}
 		}
 		// A reload of the identity provider page of a completed login does
-		// not sign in again, and does not disturb the session
+		// not sign in again: its callback is a duplicate, which is returned
+		// to the page the login was started for, once (#130). A second
+		// reload gets the retry page. Neither disturbs the session
+		queueOIDCUser()
+		if next, status, body := browser.follow(atIdP[0]); next != "" || status != http.StatusOK || !strings.Contains(body, "Test app body") {
+			t.Fatalf("replayed login: next %q, status %d\n%s", next, status, body)
+		}
 		queueOIDCUser()
 		if next, status, _ := browser.follow(atIdP[0]); next != "" || status != http.StatusBadRequest {
-			t.Fatalf("replayed login: next %q, status %d", next, status)
+			t.Fatalf("second replayed login: next %q, status %d", next, status)
 		}
 		if next, status, body := browser.follow(serverURL + "/oidcseq/"); next != "" || status != http.StatusOK || !strings.Contains(body, "Test app body") {
 			t.Fatalf("session lost after a replayed login: next %q, status %d", next, status)
