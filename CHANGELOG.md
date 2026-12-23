@@ -7,6 +7,8 @@ This project uses a date based versioning system for tip releases.
 
 ## [Unreleased]
 
+## [v1.2612.230] - 2026-12-23
+
 ### Security
 
 - GHSA-xw8g-3qhj-j38w: a `[git_auth]` password or personal access token was sent to the host of whatever git url an app source named, so a user who could create apps (or run apply or sync) could point a source at a host they control and receive the server's git credential. The new `security.git_auth_allowed_domains` setting lists the git hosts the `git_auth` credentials can be sent to. **The list is empty by default, which keeps the previous behavior, so set it to close the issue**, for example `git_auth_allowed_domains = ["github.com"]`. With a list, a named `git_auth` for another host is refused before any request is made, and `default_git_auth` is not used for other hosts (those sources are fetched without credentials). The setting is static config only. The server logs a warning when a password or token `git_auth` entry is used while the list is empty. SSH key entries never sent the key and were not affected, the list applies to them as well.
