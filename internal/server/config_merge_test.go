@@ -415,6 +415,7 @@ func TestStaticOnlySettingKeys(t *testing.T) {
 		{"security", "allowed_mounts"},
 		{"security", "allowed_container_args.--privileged"},
 		{"security", "callback_url"},
+		{"security", "git_auth_allowed_domains"},
 		{"system", "container_command"},
 		{"system", "tailwindcss_command"},
 		{"system", "node_path"},

@@ -15,12 +15,14 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -206,6 +208,7 @@ type Server struct {
 	forwardAuthHTTPClient *http.Client
 	builderManager        *builder.Manager
 	gitCacheMu            sync.Mutex
+	gitAuthWarnOnce       sync.Once // the unrestricted git credential warning is logged once at runtime, on top of the startup check of the static entries
 	gitCache              *sharedRepoCache
 
 	staleContainerCleanup *system.BackgroundTask
@@ -296,6 +299,18 @@ func NewServer(config *types.ServerConfig) (*Server, error) {
 		// Operator opted dangerous operations back in for MCP: make it
 		// visible in the startup log
 		l.Warn().Strs("operations", config.Api.MCP.EnableApis).Msg("MCP default-disabled operations are ENABLED via api.mcp enable_apis")
+	}
+	// A malformed git credential host allowlist is refused up front
+	if _, err := parseGitAuthDomains(config.Security.GitAuthAllowedDomains); err != nil {
+		return nil, err
+	}
+	if len(config.Security.GitAuthAllowedDomains) == 0 {
+		for _, name := range slices.Sorted(maps.Keys(config.GitAuth)) {
+			if gitAuthSendsPassword(config.GitAuth[name]) {
+				l.Warn().Str("git_auth", name).Msg(gitAuthUnrestrictedWarning)
+				break
+			}
+		}
 	}
 	if config.Security.UnsafeDisableRBAC {
 		l.Warn().Msg("RBAC enforcement is DISABLED via security.unsafe_disable_rbac; every authenticated principal has full authority")

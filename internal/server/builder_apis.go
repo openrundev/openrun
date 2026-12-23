@@ -1143,7 +1143,11 @@ func (s *Server) builderPublishGit(ctx context.Context, session *types.BuilderSe
 		return "", err
 	}
 	defer repoCache.Cleanup()
-	auth, err := repoCache.createAuthMethod(gitCfg.Auth)
+	repoUrl, _, err := builderGitRepoUrl(gitCfg.Repo)
+	if err != nil {
+		return "", err
+	}
+	auth, err := repoCache.createAuthMethod(gitCfg.Auth, repoUrl)
 	if err != nil {
 		return "", err
 	}
@@ -1154,10 +1158,6 @@ func (s *Server) builderPublishGit(ctx context.Context, session *types.BuilderSe
 	}
 	defer os.RemoveAll(cloneDir) //nolint:errcheck
 
-	repoUrl, _, err := builderGitRepoUrl(gitCfg.Repo)
-	if err != nil {
-		return "", err
-	}
 	branch := gitCfg.Branch
 	cloneCtx, cloneCancel := repoCache.gitOperationContext(ctx)
 	repo, err := git.PlainCloneContext(cloneCtx, cloneDir, false, &git.CloneOptions{
@@ -1646,11 +1646,11 @@ func (s *Server) builderVerify(ctx context.Context, testPrompt bool) []BuilderCh
 				return err
 			}
 			defer repoCache.Cleanup()
-			auth, err := repoCache.createAuthMethod(gitCfg.Auth)
+			repoUrl, _, err := builderGitRepoUrl(gitCfg.Repo)
 			if err != nil {
 				return err
 			}
-			repoUrl, _, err := builderGitRepoUrl(gitCfg.Repo)
+			auth, err := repoCache.createAuthMethod(gitCfg.Auth, repoUrl)
 			if err != nil {
 				return err
 			}

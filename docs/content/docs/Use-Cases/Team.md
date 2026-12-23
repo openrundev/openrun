@@ -89,6 +89,7 @@ callback_url = "https://apps.example.com" # CHANGEME: OAuth/OIDC/SAML callback U
 app_default_auth_type = "oidc_okta" # Default auth for all apps
 auth_required = true # Prevent unauthenticated apps from being served
 default_git_auth = "githubpat" # Account used for all GitHub access
+git_auth_allowed_domains = ["github.com"] # Send the git credentials only to GitHub
 
 [system]
 default_domain="apps.example.com" # CHANGEME: domain without protocol

@@ -168,6 +168,11 @@ auth_required = false          # require authentication for all apps. This is ve
                                # If this is set to true, the app access will be denied if the app is not authenticated.
                                # "none" auth_type cannot be used if this is set to true.
 default_git_auth = ""            # default git auth entry to use
+git_auth_allowed_domains = []    # git hosts the git_auth credentials can be sent to. Empty allows every host. Entries are
+                                 # host names ("github.com"), subdomain wildcards ("*.example.com") or either with a
+                                 # port ("git.example.com:8443"); without a port only the default port matches. With a
+                                 # list, a named git auth for another host is refused and default_git_auth is not used
+                                 # for it (the source is fetched without credentials). Static config only
 unsafe_disable_rbac = false      # true disables ALL RBAC enforcement (dev/test only). RBAC is enabled by
                                  # default: the dynamic config's default grant gives every principal app
                                  # access, and enforcement cannot be turned off dynamically. Static config
