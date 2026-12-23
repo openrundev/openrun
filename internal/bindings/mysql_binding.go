@@ -613,6 +613,16 @@ func (b *MysqlServiceBinding) CheckBindingHealth(ctx context.Context, bindingMet
 	return nil
 }
 
+// mysqlCommandKind returns the upper cased leading keyword of a command and
+// whether that keyword starts a statement which returns rows.
+func mysqlCommandKind(command string) (keyword string, rowReturning bool) {
+	if fields := strings.Fields(command); len(fields) > 0 {
+		keyword = strings.ToUpper(fields[0])
+	}
+	rowReturning = keyword == "SELECT" || keyword == "SHOW" || keyword == "DESCRIBE" || keyword == "DESC" || keyword == "EXPLAIN" || keyword == "WITH"
+	return keyword, rowReturning
+}
+
 func (b *MysqlServiceBinding) RunCommand(ctx context.Context, bindingMetadata types.BindingMetadata, command string) (map[string]any, error) {
 	dsn, err := mysqlURLToDSN(bindingMetadata.Account["url_direct"], "")
 	if err != nil {
@@ -631,9 +641,7 @@ func (b *MysqlServiceBinding) RunCommand(ctx context.Context, bindingMetadata ty
 
 	// Heuristic: a statement that returns rows is treated as a query; otherwise
 	// we use Exec so callers can issue DDL/DML and still see rows_affected.
-	trimmed := strings.TrimLeft(command, " \t\n\r")
-	first := strings.ToUpper(strings.SplitN(trimmed, " ", 2)[0])
-	rowReturning := first == "SELECT" || first == "SHOW" || first == "DESCRIBE" || first == "DESC" || first == "EXPLAIN" || first == "WITH"
+	first, rowReturning := mysqlCommandKind(command)
 
 	if !rowReturning {
 		result, err := conn.ExecContext(ctx, command)
