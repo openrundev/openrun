@@ -6,6 +6,8 @@ release are in CHANGELOG.md.
 
 ## [Unreleased]
 
+## [v1.1.8] - 2026-12-23
+
 ### Security
 
 - The `build_dir` value of `container.config` has to be a directory within the app source. Before this, a value like `../..` made a host directory outside the app source the image build context, so its files could be copied into the app image. `..` path elements are now rejected, and a `build_dir` or container file which resolves through a symlink to a location outside the app source fails the build.
