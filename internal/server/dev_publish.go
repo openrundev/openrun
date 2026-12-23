@@ -411,9 +411,9 @@ func (s *Server) devFromRepo(ctx context.Context, gitCfg types.BuilderGitConfig,
 		return nil, "", cleanup, err
 	}
 	cleanup = func() { os.RemoveAll(cloneDir) } //nolint:errcheck
-	repoUrl := gitCfg.Repo
-	if !strings.Contains(repoUrl, "://") && !strings.HasPrefix(repoUrl, "git@") {
-		repoUrl = "https://" + repoUrl
+	repoUrl, _, err := builderGitRepoUrl(gitCfg.Repo)
+	if err != nil {
+		return nil, "", cleanup, err
 	}
 	cloneCtx, cloneCancel := repoCache.gitOperationContext(ctx)
 	_, err = git.PlainCloneContext(cloneCtx, cloneDir, false, &git.CloneOptions{

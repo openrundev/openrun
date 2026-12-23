@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/openrundev/openrun/internal/system"
 	"github.com/openrundev/openrun/internal/testutil"
 	"github.com/openrundev/openrun/internal/types"
@@ -72,6 +73,20 @@ func TestRemoteApiDiskSourcesRefused(t *testing.T) {
 	var prettyResp types.AppExportResponse
 	err = alice.Get("/_openrun/pretty_print", url.Values{"applyPath": {applyFile}}, &prettyResp)
 	assertDiskRefused(t, "pretty_print", err)
+
+	// A git@ value which is not a git@host:path url is a disk path as well:
+	// the git library would open it as a local repo, resolving the parent
+	// components (git@x/../../srv/repo.git reads /srv/repo.git)
+	gitAtRepo := "git@x/" + strings.Repeat("../", 40) + strings.TrimPrefix(sourceDir, "/")
+	for _, source := range []string{gitAtRepo + "//", gitAtRepo, "git@a b:x/" + strings.Repeat("../", 40) + strings.TrimPrefix(sourceDir, "/") + "//"} {
+		err = alice.Post("/_openrun/app", nil, &types.CreateAppRequest{Path: "/apps/disk", SourceUrl: source, GitBranch: "main"}, &createResp)
+		assertDiskRefused(t, "create_app "+source, err)
+	}
+	err = alice.Post("/_openrun/apply", url.Values{"applyPath": {gitAtRepo + "//apps.ace"}, "appPathGlob": {"all"}}, nil, &applyResp)
+	assertDiskRefused(t, "apply git@ path", err)
+	err = alice.Post("/_openrun/sync", url.Values{"path": {gitAtRepo + "//apps.ace"}, "scheduled": {"true"}},
+		&types.SyncMetadata{ScheduleFrequency: 10}, &syncResp)
+	assertDiskRefused(t, "sync_create git@ path", err)
 
 	// An empty source is not a loophole: it would resolve to the server's
 	// working directory, so it is rejected outright
@@ -224,4 +239,141 @@ func TestSyncRunContextDiskAccess(t *testing.T) {
 	// A remote creator cannot schedule a disk path at all
 	_, err = server.CreateSyncEntry(restCaller, applyFile, SyncCreateOptions{Scheduled: true}, &types.SyncMetadata{ScheduleFrequency: 10})
 	assertDiskRefused(t, "remote sync create", err)
+}
+
+// Whatever parseGitUrl returns as the repo to clone must be a remote for
+// the git library, never a local (file) endpoint: for both forms of the
+// repo (as given, and the https to git@ rewrite used with ssh auth)
+func TestGitScpUrlNeverLocal(t *testing.T) {
+	valid := []string{
+		"git@github.com:org/repo", "git@github.com:org/repo.git/folder", "git@gitlab.com:g/s/repo.git//app",
+		"git@git.example.com:2222:org/repo.git", "git@github.com:org/../../repo.git//app",
+		"git@github.com:org/repo.git//My App", "git@github.com:org/repo.git/My App/sub", "git@host:My Org/repo.git",
+		"git@host:a b//c\nd/e", "git@host:a b/../srv",
+		"github.com/org/repo", "https://github.com/org/repo/folder", "http://git.example.com/g/s/repo//My App",
+	}
+	invalid := []string{
+		"git@x/../../srv/git/private.git//", "git@x/../../srv/git/private.git", "git@x/y:z/../../srv/p.git",
+		"git@github.com/org/repo.git", "git@:org/repo", "git@host:", "git@host:\\..\\srv",
+		"git@a b:x/../../srv/p.git", "git@host:a\n/../../srv/p.git", "git@x", "git@",
+		"git@host\n:x/../../srv/p.git//", "git@ho\tst:org/repo", "git@host://org/repo", "git@host:///../../srv/p.git",
+	}
+	// Accepted as git urls, the ssh rewrite must not yield a local path
+	sshRewrite := []string{
+		"https:///org/repo", "https://github.com/%5c../repo", "https://github.com/org/repo%0a",
+		"https://git%20hub.com/org/repo", "https://github.com/..%2f..%2fsrv/repo", "https://x%2f..%2f..%2fsrv/org/repo//",
+	}
+	assertRemote := func(u string, usingSSH bool, mustParse bool) {
+		t.Helper()
+		repo, _, err := parseGitUrl(u, usingSSH)
+		if err != nil {
+			if mustParse {
+				t.Errorf("parseGitUrl(%q, %v): %v", u, usingSSH, err)
+			}
+			return
+		}
+		ep, err := transport.NewEndpoint(repo)
+		if err != nil {
+			// Refused by the library is not a local read, but a valid url must parse
+			if mustParse {
+				t.Errorf("%q (ssh %v): repo %q: %v", u, usingSSH, repo, err)
+			}
+			return
+		}
+		if ep.Protocol == "file" {
+			t.Errorf("%q (ssh %v): repo %q must be a remote endpoint, got %+v", u, usingSSH, repo, ep)
+		}
+	}
+	for _, u := range valid {
+		if !system.IsGit(u) {
+			t.Errorf("IsGit(%q) must be true", u)
+		}
+		assertRemote(u, false, true)
+		assertRemote(u, true, true)
+	}
+	for _, u := range invalid {
+		if system.IsGit(u) {
+			t.Errorf("IsGit(%q) must be false", u)
+		}
+		for _, usingSSH := range []bool{false, true} {
+			if repo, _, err := parseGitUrl(u, usingSSH); err == nil {
+				t.Errorf("parseGitUrl(%q, %v) must fail, got repo %q", u, usingSSH, repo)
+			}
+		}
+	}
+	for _, u := range sshRewrite {
+		assertRemote(u, false, false)
+		assertRemote(u, true, false)
+	}
+}
+
+// A [builder_git] repo reaches the git library's local file transport only
+// as an explicit file:// url, and a remote caller cannot configure one
+func TestBuilderGitRepoUrl(t *testing.T) {
+	remote := map[string]string{
+		"github.com/org/repo":                 "https://github.com/org/repo",
+		"https://github.com/org/repo.git":     "https://github.com/org/repo.git",
+		"ssh://git@github.com/org/repo.git":   "ssh://git@github.com/org/repo.git",
+		"git@github.com:org/repo.git":         "git@github.com:org/repo.git",
+		"git@git.example.com:My Org/repo.git": "git@git.example.com:My Org/repo.git",
+		"a/b:c://../../srv/git/private.git":   "https://a/b:c://../../srv/git/private.git",
+		"../../srv/git/private.git":           "https://../../srv/git/private.git",
+		"/srv/git/private.git":                "https:///srv/git/private.git",
+	}
+	for repo, want := range remote {
+		got, localPath, err := builderGitRepoUrl(repo)
+		if err != nil {
+			// Refused is fine for the hostile ones, a local path is not
+			if got != "" || localPath != "" {
+				t.Errorf("builderGitRepoUrl(%q): values with error %v", repo, err)
+			}
+			if strings.HasPrefix(want, "https://github.com") || strings.HasPrefix(repo, "git@") || strings.HasPrefix(repo, "ssh://") {
+				t.Errorf("builderGitRepoUrl(%q): %v", repo, err)
+			}
+			continue
+		}
+		if got != want || localPath != "" {
+			t.Errorf("builderGitRepoUrl(%q) = %q local %q, want %q", repo, got, localPath, want)
+		}
+		if ep, err := transport.NewEndpoint(got); err != nil || ep.Protocol == "file" {
+			t.Errorf("builderGitRepoUrl(%q): %q must be a remote endpoint, got %+v err %v", repo, got, ep, err)
+		}
+	}
+	for _, repo := range []string{"://../../srv/git/private.git", "git@x/../../srv/git/private.git", "git@host://org/repo",
+		"git@a b:x/../../srv/p.git", "git@host:a\n/../../srv/p.git"} {
+		if got, localPath, err := builderGitRepoUrl(repo); err == nil {
+			ep, epErr := transport.NewEndpoint(got)
+			if localPath != "" || epErr != nil || ep.Protocol == "file" {
+				t.Errorf("builderGitRepoUrl(%q) = %q local %q: must be refused or remote", repo, got, localPath)
+			}
+		}
+	}
+	for repo, wantPath := range map[string]string{"file:///srv/git/private.git": "/srv/git/private.git", "FILE:///srv/x.git": "/srv/x.git"} {
+		got, localPath, err := builderGitRepoUrl(repo)
+		if err != nil || got != repo || localPath != wantPath {
+			t.Errorf("builderGitRepoUrl(%q) = %q local %q err %v", repo, got, localPath, err)
+		}
+	}
+
+	server, db, ctx := newApplyTestServer(t)
+	t.Cleanup(func() { db.Close() })
+	remoteCtx := &managementAPIContext{Context: context.Background(), userId: types.ADMIN_USER, rbacEnabled: true}
+	entry := func(repo string) map[string]any { return map[string]any{"repo": repo, "branch": "main"} }
+	for _, repo := range []string{"github.com/org/repo", "git@github.com:org/repo.git", "https://github.com/org/repo"} {
+		testutil.AssertNoError(t, server.checkDynamicEntry(remoteCtx, "builder_git", entry(repo)))
+		testutil.AssertNoError(t, server.checkDynamicEntry(ctx, "builder_git", entry(repo)))
+	}
+	testutil.AssertNoError(t, server.checkDynamicEntry(remoteCtx, "builder_git", map[string]any{"branch": "main"}))
+	for _, repo := range []string{"file:///srv/git/private.git", "FILE:///srv/git/private.git", `{{secret "x" "repo"}}`} {
+		assertDiskRefused(t, "remote builder_git "+repo, server.checkDynamicEntry(remoteCtx, "builder_git", entry(repo)))
+		// The trusted context (unix socket semantics) may configure it
+		testutil.AssertNoError(t, server.checkDynamicEntry(ctx, "builder_git", entry(repo)))
+	}
+	for _, repo := range []string{"git@x/../../srv/git/private.git", "git@host://org/repo"} {
+		for _, c := range []context.Context{remoteCtx, ctx} {
+			if err := server.checkDynamicEntry(c, "builder_git", entry(repo)); err == nil {
+				t.Errorf("builder_git repo %q must be refused", repo)
+			}
+		}
+	}
 }

@@ -157,7 +157,7 @@ openrun app reload --verify --promote example.com:/
 
 OpenRun supports GitHub, GitLab and other Git hosts, as well as local disk sources. The rules for fetching source code are:
 
-- Sources starting with `http://`, `https://` or `git@`, and host paths such as `github.com/org/repo`, are treated as Git sources. Paths starting with `/`, `.` or `~` are local to the OpenRun server. See [Git configuration]({{< ref "docs/configuration/security/#private-repository-access" >}}) for authentication and host-specific URL formats.
+- Sources starting with `http://` or `https://`, sources of the form `git@host:path`, and host paths such as `github.com/org/repo`, are treated as Git sources. Paths starting with `/`, `.` or `~` are local to the OpenRun server. See [Git configuration]({{< ref "docs/configuration/security/#private-repository-access" >}}) for authentication and host-specific URL formats.
 - If OpenRun client and server are on different machines and local disk is being used, the code needs to be copied to the server node first.
 - For GitHub source, the format is https://domain_name/org_name/repo_name/sub/folder, like `github.com/openrundev/openrun/examples/disk_usage`. The sub_folder should contain the `app.star` config file.
 - During `app create` and `app reload`, the commit id takes precedence over the branch name if both are specified.

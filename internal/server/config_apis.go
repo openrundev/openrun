@@ -8,6 +8,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"maps"
+	"net/http"
 	"reflect"
 	"sort"
 	"strings"
@@ -348,17 +349,42 @@ func (s *Server) SetConfigEntry(ctx context.Context, section, name string, value
 // paths: config_files are bind mounted into the agent sandbox (see
 // checkBuilderAgentPaths) and the dockerfile is read from the server's disk
 // (with its content echoed in build errors), so it is subject to the same
-// disk access rule as an app source
+// disk access rule as an app source. A builder_git repo can be a file://
+// repo on the server's disk, which publish reads and pushes to: that needs
+// the caller's disk access as well
 func (s *Server) checkDynamicEntry(ctx context.Context, section string, values map[string]any) error {
-	if section != "builder_agent" {
-		return nil
-	}
-	if err := checkBuilderAgentPaths(values, s.staticConfig.Security.AllowedMounts); err != nil {
-		return err
-	}
-	if dockerfile, _ := values["dockerfile"].(string); dockerfile != "" {
-		if err := s.checkDiskSource(ctx, dockerfile, "builder agent dockerfile"); err != nil {
+	switch section {
+	case "builder_agent":
+		if err := checkBuilderAgentPaths(values, s.staticConfig.Security.AllowedMounts); err != nil {
 			return err
+		}
+		if dockerfile, _ := values["dockerfile"].(string); dockerfile != "" {
+			if err := s.checkDiskSource(ctx, dockerfile, "builder agent dockerfile"); err != nil {
+				return err
+			}
+		}
+	case "builder_git":
+		repo, _ := values["repo"].(string)
+		if repo == "" {
+			return nil
+		}
+		diskAllowed := s.diskSourceAllowed(ctx)
+		if strings.Contains(repo, "{{") {
+			// Resolved at merge time, past this check
+			if !diskAllowed {
+				return types.CreateRequestError(fmt.Sprintf("builder git repo %q cannot be a template over the remote API: "+
+					"run the command on the server over the unix socket, or set security.unsafe_enable_remote_disk_read", repo), http.StatusForbidden)
+			}
+			return nil
+		}
+		_, localPath, err := builderGitRepoUrl(repo)
+		if err != nil {
+			return types.CreateRequestError(err.Error(), http.StatusBadRequest)
+		}
+		if localPath != "" && !diskAllowed {
+			return types.CreateRequestError(fmt.Sprintf("builder git repo %q is a path on the server's disk, which is not allowed over the remote API: "+
+				"use a remote git url, run the command on the server over the unix socket, "+
+				"or set security.unsafe_enable_remote_disk_read", repo), http.StatusForbidden)
 		}
 	}
 	return nil

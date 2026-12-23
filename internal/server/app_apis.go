@@ -17,10 +17,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/openrundev/openrun/internal/app"
 	"github.com/openrundev/openrun/internal/app/appfs"
 	"github.com/openrundev/openrun/internal/bindings"
@@ -2137,7 +2139,22 @@ func parseGitUrl(sourceUrl string, usingSSH bool) (repo, folder string, err erro
 			return "", "", fmt.Errorf("invalid git url %s: the folder within the repo cannot contain parent (..) components", sourceUrl)
 		}
 	}
+	if err := checkGitScpUrl(repo); err != nil {
+		return "", "", err
+	}
 	return repo, folder, nil
+}
+
+// checkGitScpUrl refuses a repo url which starts with git@ without being a
+// well formed git@host:path url. The git library would open such a value as
+// a path on the server's disk (see system.IsScpGitUrl), bypassing the disk
+// source rules. Checked on the repo as it is handed to the library, on top
+// of the system.IsGit classification of the source
+func checkGitScpUrl(repo string) error {
+	if strings.HasPrefix(repo, system.GitScpPrefix) && !system.IsScpGitUrl(repo) {
+		return fmt.Errorf("invalid git url %q: expected git@host:orgName/repoName", repo)
+	}
+	return nil
 }
 
 func splitGitUrl(sourceUrl string, usingSSH bool) (repo, folder string, err error) {
@@ -2195,6 +2212,38 @@ func splitGitUrl(sourceUrl string, usingSSH bool) (repo, folder string, err erro
 	}
 
 	return "", "", fmt.Errorf("invalid github url: %s, expected github.com/orgName/repoName or github.com/orgName/repoName/folder", sourceUrl)
+}
+
+// gitSchemeRegex is the git library's test for a scheme://... url. Anything
+// else which is not user@host:path is opened as a path on the local disk
+var gitSchemeRegex = regexp.MustCompile(`^[^:]+://`)
+
+// builderGitRepoUrl returns the clone url for a [builder_git] repo: host
+// paths like github.com/org/repo get the https scheme, git@host:path and
+// scheme urls are used as they are. localPath is set when the url is an
+// explicit file:// repo on the server's disk; those are allowed here, the
+// write of the config entry is what is gated (checkDynamicEntry). The
+// result is verified against the git library's own endpoint parsing, so
+// nothing but an explicit file:// url can reach its local file transport
+func builderGitRepoUrl(repo string) (repoUrl string, localPath string, err error) {
+	repoUrl = repo
+	if !gitSchemeRegex.MatchString(repoUrl) && !strings.HasPrefix(repoUrl, system.GitScpPrefix) {
+		repoUrl = "https://" + repoUrl
+	}
+	if err := checkGitScpUrl(repoUrl); err != nil {
+		return "", "", err
+	}
+	endpoint, err := transport.NewEndpoint(repoUrl)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid git url %q: %w", repo, err)
+	}
+	if endpoint.Protocol == "file" {
+		if !strings.HasPrefix(strings.ToLower(repoUrl), "file://") {
+			return "", "", fmt.Errorf("invalid git url %q: expected host/orgName/repoName, a scheme url or git@host:orgName/repoName", repo)
+		}
+		return repoUrl, cmp.Or(endpoint.Path, "/"), nil
+	}
+	return repoUrl, "", nil
 }
 
 type gitAuthEntry struct {
