@@ -1154,9 +1154,9 @@ func (s *Server) builderPublishGit(ctx context.Context, session *types.BuilderSe
 	}
 	defer os.RemoveAll(cloneDir) //nolint:errcheck
 
-	repoUrl := gitCfg.Repo
-	if !strings.Contains(repoUrl, "://") && !strings.HasPrefix(repoUrl, "git@") {
-		repoUrl = "https://" + repoUrl
+	repoUrl, _, err := builderGitRepoUrl(gitCfg.Repo)
+	if err != nil {
+		return "", err
 	}
 	branch := gitCfg.Branch
 	cloneCtx, cloneCancel := repoCache.gitOperationContext(ctx)
@@ -1650,9 +1650,9 @@ func (s *Server) builderVerify(ctx context.Context, testPrompt bool) []BuilderCh
 			if err != nil {
 				return err
 			}
-			repoUrl := gitCfg.Repo
-			if !strings.Contains(repoUrl, "://") && !strings.HasPrefix(repoUrl, "git@") {
-				repoUrl = "https://" + repoUrl
+			repoUrl, _, err := builderGitRepoUrl(gitCfg.Repo)
+			if err != nil {
+				return err
 			}
 			opCtx, cancel := repoCache.gitOperationContext(ctx)
 			defer cancel()
