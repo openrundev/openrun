@@ -355,6 +355,8 @@ and at the app level with
 openrun app update conf --promote fs.file_access='["/var/tmp", "$TEMPDIR", "/tmp"]' /myapp
 ```
 
+The `fs.file_access` setting applies to `serve_tmp_file` only. The `fs.list` and `fs.find` APIs are limited by the arguments of the approved plugin permission, see [path restrictions]({{< ref "/docs/plugins/catalog/#path-restrictions" >}}).
+
 ## REST API
 
 Every action app automatically exposes a REST API in addition to the form UI, with no change required in the app code. The API is mounted at the reserved `/api` path under the app path (an action cannot be defined at the `/api` path). Authentication and authorization work the same as for the UI: the app level auth applies, and per-action `permit` RBAC checks are enforced.

@@ -130,6 +130,22 @@ The `fs.in` allows working with local file system. The metadata for `serve_tmp_f
 | **find** | Read | Find files under specified directory matching criteria |
 | **serve_tmp_file** | Read | Load file metadata to the OpenRun database and make available through API |
 
+### Path restrictions
+
+The `fs.in` APIs are restricted in two different ways:
+
+- **`list` and `find`** return file metadata only (name, size, mode), not file contents. The directories they can read are limited by the [permission]({{< ref "docs/develop/#app-permissions" >}}) approved for the app, not by the `fs.file_access` setting. A permission without arguments, like `ace.permission("fs.in", "list")`, allows listing any directory which the OpenRun server process can read. To limit the app to a directory tree, restrict the `path` argument in the permission:
+
+  ```python
+  ace.permission("fs.in", "list", ["regex:^/data/"]),
+  ace.permission("fs.in", "find", ["regex:^/data/"]),
+  ```
+
+  The pattern is matched against the path string as passed by the app. Paths containing a `..` element are rejected, so `/data/../etc` cannot be used to step outside the approved prefix. Symlinks are not resolved for this check, a symlink under the approved directory which points elsewhere will be followed.
+- **`serve_tmp_file`** makes file contents downloadable and can delete the file, so it is additionally limited to the directories in the `fs.file_access` [app config]({{< ref "docs/actions/#file-handling" >}}) setting. `fs.file_access` applies to `serve_tmp_file` only.
+
+Review the permission arguments when approving an app which uses `fs.in`, especially if the app passes user supplied paths to `list` or `find`.
+
 ### abs
 
 The `abs` API supports the following parameter:
