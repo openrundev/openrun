@@ -420,6 +420,26 @@ Using a git auth entry:
 default_git_auth = "mykey"
 ```
 
+### Restricting Credential Hosts
+
+By default, a git auth entry is used for whichever host the git url of an app points to. A user who is allowed to create apps (or run `apply` or `sync`) could point a source url at a host they control and receive the password or access token of the entry. Set `git_auth_allowed_domains` to the git hosts the credentials are meant for:
+
+```toml {filename="openrun.toml"}
+[security]
+default_git_auth = "mypat"
+git_auth_allowed_domains = ["github.com", "*.corp.example.com", "git.example.com:8443"]
+```
+
+- **Entries:** a host name (`github.com`), a subdomain wildcard (`*.corp.example.com`, which does not match `corp.example.com` itself) or either with a port.
+- **Ports:** an entry without a port matches only the default port of the protocol (443 for https, 80 for http, 22 for ssh). A git server on another port needs a `host:port` entry.
+- **Named git auth:** an app, sync or apply which names a git auth entry for a host not in the list fails, before any request is sent.
+- **Default git auth:** `default_git_auth` is not used for a host not in the list. The source is fetched without credentials, so public repositories on other hosts keep working.
+- **Scope:** the one list applies to all git auth entries, including SSH key entries and the git auth of `[builder_git]` publish repos.
+- **Redirects:** when a git host redirects to another host or port, the credentials are not sent to the redirect target, with or without a list.
+- **Static only:** the list can be set only in `openrun.toml`, not through the dynamic config API or the management console.
+
+The list is empty by default, which allows every host. Setting it is recommended whenever a git auth entry uses a password or access token and users other than the admin can create apps. The server logs a warning when such an entry is used while the list is empty.
+
 To change the git auth key for an app, run:
 
 ```bash

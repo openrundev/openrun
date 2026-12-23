@@ -402,7 +402,11 @@ func (s *Server) devFromRepo(ctx context.Context, gitCfg types.BuilderGitConfig,
 		return nil, "", cleanup, err
 	}
 	defer repoCache.Cleanup()
-	auth, err := repoCache.createAuthMethod(gitCfg.Auth)
+	repoUrl, _, err := builderGitRepoUrl(gitCfg.Repo)
+	if err != nil {
+		return nil, "", cleanup, err
+	}
+	auth, err := repoCache.createAuthMethod(gitCfg.Auth, repoUrl)
 	if err != nil {
 		return nil, "", cleanup, err
 	}
@@ -411,10 +415,6 @@ func (s *Server) devFromRepo(ctx context.Context, gitCfg types.BuilderGitConfig,
 		return nil, "", cleanup, err
 	}
 	cleanup = func() { os.RemoveAll(cloneDir) } //nolint:errcheck
-	repoUrl, _, err := builderGitRepoUrl(gitCfg.Repo)
-	if err != nil {
-		return nil, "", cleanup, err
-	}
 	cloneCtx, cloneCancel := repoCache.gitOperationContext(ctx)
 	_, err = git.PlainCloneContext(cloneCtx, cloneDir, false, &git.CloneOptions{
 		URL: repoUrl, Auth: auth, ReferenceName: gitBranchRef(gitCfg.Branch), SingleBranch: true, Depth: 1,

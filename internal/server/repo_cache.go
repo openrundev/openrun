@@ -353,17 +353,19 @@ func (s *Server) closeSharedRepoCache() {
 }
 
 func (r *RepoCache) GetSha(ctx context.Context, sourceUrl, branch, gitAuth string) (string, error) {
-	gitAuth = cmp.Or(gitAuth, r.server.Config().Security.DefaultGitAuth)
-	authEntry, err := r.server.loadGitKey(gitAuth)
+	// Figure on which repo to clone, and with which credentials
+	gitAuth, repo, _, err := r.server.resolveSourceGitAuth(sourceUrl, gitAuth)
 	if err != nil {
 		return "", err
 	}
+	return r.getRepoSha(ctx, repo, branch, gitAuth)
+}
 
-	// Figure on which repo to clone
-	repo, _, err := parseGitUrl(sourceUrl, authEntry.usingSSH)
-	if err != nil {
-		return "", err
-	}
+// getRepoSha returns the head commit of the branch for a repo url and git
+// auth entry already resolved by resolveSourceGitAuth (gitAuth is empty when
+// no credentials are to be used)
+func (r *RepoCache) getRepoSha(ctx context.Context, repo, branch, gitAuth string) (string, error) {
+	var err error
 
 	shaKey := Repo{url: repo, branch: branch, auth: gitAuth}
 	// Check if this operation has already resolved the branch.
@@ -382,7 +384,7 @@ func (r *RepoCache) GetSha(ctx context.Context, sourceUrl, branch, gitAuth strin
 	var auth transport.AuthMethod
 	if gitAuth != "" {
 		r.server.Info().Msgf("Using git auth %s", gitAuth)
-		auth, err = r.createAuthMethod(gitAuth)
+		auth, err = r.createAuthMethod(gitAuth, repo)
 		if err != nil {
 			return "", err
 		}
@@ -401,10 +403,22 @@ func (r *RepoCache) GetSha(ctx context.Context, sourceUrl, branch, gitAuth strin
 	return sha, nil
 }
 
-func (r *RepoCache) createAuthMethod(gitAuth string) (transport.AuthMethod, error) {
+// createAuthMethod returns the credentials of a git auth entry for use
+// against repoUrl, the url handed to the git library. Every use of a git
+// auth entry goes through here, so this is where the repo host is checked
+// against security.git_auth_allowed_domains
+func (r *RepoCache) createAuthMethod(gitAuth, repoUrl string) (transport.AuthMethod, error) {
+	if gitAuth != "" {
+		if err := r.server.checkGitAuthDomain(gitAuth, repoUrl); err != nil {
+			return nil, err
+		}
+	}
 	authEntry, err := r.server.loadGitKey(gitAuth)
 	if err != nil {
 		return nil, err
+	}
+	if len(authEntry.key) == 0 && authEntry.password != "" && len(r.server.Config().Security.GitAuthAllowedDomains) == 0 {
+		r.server.warnGitAuthUnrestricted(gitAuth)
 	}
 
 	if len(authEntry.key) != 0 {
@@ -444,14 +458,8 @@ func latestCommitSHA(ctx context.Context, repoURL, branch string, auth transport
 }
 
 func (r *RepoCache) CheckoutRepo(ctx context.Context, sourceUrl, branch, commit, gitAuth string, isDev bool) (_ string, _ string, _ string, _ string, retErr error) {
-	gitAuth = cmp.Or(gitAuth, r.server.Config().Security.DefaultGitAuth)
-	authEntry, err := r.server.loadGitKey(gitAuth)
-	if err != nil {
-		return "", "", "", "", err
-	}
-
-	// Figure on which repo to clone
-	repo, folder, err := parseGitUrl(sourceUrl, authEntry.usingSSH)
+	// Figure on which repo to clone, and with which credentials
+	gitAuth, repo, folder, err := r.server.resolveSourceGitAuth(sourceUrl, gitAuth)
 	if err != nil {
 		return "", "", "", "", err
 	}
@@ -476,7 +484,7 @@ func (r *RepoCache) CheckoutRepo(ctx context.Context, sourceUrl, branch, commit,
 	if r.shared != nil && !isDev {
 		hash := commit
 		if commit == "" {
-			hash, err = r.GetSha(ctx, sourceUrl, branch, gitAuth)
+			hash, err = r.getRepoSha(ctx, repo, branch, gitAuth)
 			if err != nil {
 				return "", "", "", "", fmt.Errorf("find remote ref %q: %w",
 					plumbing.NewBranchReferenceName(branch), err)
@@ -539,7 +547,7 @@ func (r *RepoCache) CheckoutRepo(ctx context.Context, sourceUrl, branch, commit,
 	var auth transport.AuthMethod
 	if gitAuth != "" {
 		r.server.Info().Msgf("Using git auth %s", gitAuth)
-		auth, err = r.createAuthMethod(gitAuth)
+		auth, err = r.createAuthMethod(gitAuth, repo)
 		if err != nil {
 			return "", "", "", "", err
 		}

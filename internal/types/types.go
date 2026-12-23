@@ -928,10 +928,20 @@ type SecurityConfig struct {
 	// entries can be set dynamically by config:update holders, and the
 	// server must not be steered into fetching internal services for them.
 	// Static config only
-	SSOAllowPrivateHosts     bool              `toml:"sso_allow_private_hosts"`
-	TrustedProxies           []string          `toml:"trusted_proxies"`
-	CallbackUrl              string            `toml:"callback_url"`
-	DefaultGitAuth           string            `toml:"default_git_auth"`
+	SSOAllowPrivateHosts bool     `toml:"sso_allow_private_hosts"`
+	TrustedProxies       []string `toml:"trusted_proxies"`
+	CallbackUrl          string   `toml:"callback_url"`
+	DefaultGitAuth       string   `toml:"default_git_auth"`
+	// GitAuthAllowedDomains lists the git hosts the [git_auth.*] credentials
+	// can be sent to: host names (github.com), subdomain wildcards
+	// (*.example.com) or either with a port (git.example.com:8443, without
+	// a port only the default port of the protocol matches). Empty allows
+	// every host. With a list, a named git auth for another host is refused
+	// and default_git_auth is not used for it (the source is fetched without
+	// credentials). Static config only: git_auth entries can be set
+	// dynamically by config:update holders, who must not be able to widen
+	// where the stored credentials go
+	GitAuthAllowedDomains    []string          `toml:"git_auth_allowed_domains"`
 	StageEnableWriteAccess   bool              `toml:"stage_enable_write_access"`
 	PreviewEnableWriteAccess bool              `toml:"preview_enable_write_access"`
 	AllowedContainerArgs     map[string]string `toml:"allowed_container_args"` // the container args that are allowed to be used in the app config
