@@ -374,7 +374,9 @@ func resolveAuthCallbackDomain(cfg *types.ServerConfig) (string, bool) {
 		return "", false
 	}
 	if strings.HasSuffix(domain, ".") {
-		if cfg.System.DefaultDomain == "" {
+		if cfg.System.DefaultDomain == "" || net.ParseIP(cfg.System.DefaultDomain) != nil {
+			// An IP address cannot have a subdomain: auth.192.168.1.10 is
+			// not a valid host, browsers fail a redirect to it
 			return "", false
 		}
 		return domain + cfg.System.DefaultDomain, true

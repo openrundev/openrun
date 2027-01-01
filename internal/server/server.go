@@ -1903,6 +1903,7 @@ func (s *Server) setupHTTPSServer() (*http.Server, error) {
 		if err != nil {
 			return nil, err
 		}
+		certProvider.logSetup()
 		tlsConfig = &tls.Config{
 			NextProtos:     []string{"h2", "http/1.1"},
 			MinVersion:     tls.VersionTLS12,

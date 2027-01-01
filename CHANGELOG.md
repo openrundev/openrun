@@ -7,6 +7,18 @@ This project uses a date based versioning system for tip releases.
 
 ## [Unreleased]
 
+### Added
+
+- With ACME disabled, a client which connects by IP address (no SNI) is served the cert files named after the IPv4 address it connected to (for example `192.168.1.10.crt`), and a mkcert cert is created for an IP address listed in `https.mkcert_domains`. `127.0.0.1` is added to the default `mkcert_domains`. #139
+- A wildcard certificate in `cert_location` is used for the subdomains it is valid for: `_.example.com.crt` and `_.example.com.key` for `app.example.com`. #138
+- The server logs the resolved `cert_location` and the mkcert CA location at startup, with a warning when there is no mkcert CA for the user running the server.
+
+### Fixed
+
+- With `system.default_domain` set to an IP address, an app with `system` or `builtin` auth redirected browsers to `auth.<ip>`, which is not a valid host (Firefox showed a "Corrupted Content Error"). Browsers now get the HTTP Basic prompt, set `security.auth_callback_domain` to a full domain name to use the login page. #139
+- The self-signed default certificate and the certificates created using mkcert are recreated 30 days before they expire. They were served after their expiry before. Certificate files from other sources are not modified.
+- mkcert no longer overwrites the existing file when only one of `<domain>.crt` and `<domain>.key` is present, the default certificate is served instead.
+
 ## [v1.2612.230] - 2026-12-23
 
 ### Security

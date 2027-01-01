@@ -85,10 +85,17 @@ Using the HTTPS port is recommended even for the local environment. HTTP/2 works
 In the default configuration, where `service_email` and `acme_ca_url` are empty, certmagic integration is disabled and certificates are looked up in this order:
 
 1. `$OPENRUN_HOME/config/certificates` is looked up for a crt and key file in the PEM format matching the domain name as passed to the server. If a matching certificate is found, that is used. For example, if files example.com.crt and example.com.key are found in the certificates folder, those are used for example.com domain.
-2. If no domain specific certificate is found, then the default certificate `default.crt` and `default.key` are looked up. If found, that is used.
-3. If the default certificate is not found, then a self-signed default certificate is auto created in the certificates folder. It is created only if both `default.crt` and `default.key` are missing: if only one of the two files is present, the handshake fails and the existing file is left as it is.
+2. If there are no files for the domain, a wildcard certificate for its parent domain is looked up, in files named with `_` in place of the `*`. For `app.example.com`, that is `_.example.com.crt` and `_.example.com.key`. The files are used only if the certificate is valid for the domain.
+3. For a [local dev domain](#dev-env-certificates), a certificate is created using mkcert if it is installed.
+4. If no domain specific certificate is found, then the default certificate `default.crt` and `default.key` are looked up. If found, that is used.
+5. If the default certificate is not found, then a self-signed default certificate is auto created in the certificates folder. It is created only if both `default.crt` and `default.key` are missing: if only one of the two files is present, the handshake fails and the existing file is left as it is.
 
 The lookup is done only for domains the server is configured to serve: the default domain, the domains used by apps, the auth callback domain and the hosts in `security.callback_url`, `api.external_url` and `system.root_serve_list_apps`. Other domain names sent by clients get the default certificate.
+
+- **Connecting by IP address:** a client which connects by IP address sends no server name. The IP address it connected to is used as the name instead (IPv4 only), so `192.168.1.10.crt` and `192.168.1.10.key` are used for `https://192.168.1.10`. As with domain names, this applies only to an IP address the server is configured to serve, for example one set as `system.default_domain`.
+- **Certificates from other tools:** the files are read at the time of the TLS handshake, so a certificate renewed on disk is picked up without a restart. This allows certificates managed outside OpenRun, for example by a script which runs an ACME client with the DNS-01 challenge. Write the new files under a temporary name and rename them into place, so that a handshake does not see half a pair. The crt file has the certificate followed by its intermediate certificates.
+- **Expiry:** certificate files which were not created by OpenRun are never modified. The self-signed default certificate (valid for a year) and the certificates created using mkcert are recreated 30 days before they expire.
+- **Which folder:** `cert_location` can use environment variables, and the server logs the resolved folder when it starts (`TLS certificates are loaded from ...`). Check that line when the server is started as a different user, for example using `sudo`: `$HOME` and `$USER` then have the values of that user.
 
 When `service_email` or `acme_ca_url` is set, certificates are obtained through ACME for the domains the server is configured to serve. A TLS handshake which carries no server name (SNI) cannot be matched to a domain. Such handshakes come from clients which connect by IP address and from load balancers which do not send SNI to their targets, for example an AWS Application Load Balancer with an HTTPS target group. They are served the default certificate: `default.crt` and `default.key` from `cert_location`, a self-signed one is created if the files are missing. To refuse handshakes without SNI instead, set:
 
@@ -121,12 +128,15 @@ mkcert -install
 ```toml {filename="openrun.toml"}
 [https]
 mkcert_path = "" # mkcert binary path, looked up in PATH if empty. Set to "disable" to disable mkcert
-mkcert_domains = ["localhost", "*.localhost", "*.test", "*.local", "*.internal", "*.home.arpa"]
+mkcert_domains = ["localhost", "*.localhost", "127.0.0.1", "*.test", "*.local", "*.internal", "*.home.arpa"]
 ```
 
 - **Which domains:** the domains mkcert is used for are set by `https.mkcert_domains`; other domains need the cert files to be placed in the certificates folder. An entry matches the domain exactly, `*.<domain>` matches all subdomains of the domain and `*` matches all domains.
 - **Why only local domains by default:** mkcert certs are trusted only on machines where the mkcert CA is installed.
 - **Served domains only:** in all cases, certs are created only for domains served by the server: the default domain, app domains, and the hosts in `security.callback_url`, `api.external_url` and `system.root_serve_list_apps`.
+- **IP addresses:** `127.0.0.1` is in the default list, so `https://127.0.0.1:25223` gets a mkcert cert. An entry can be another IPv4 address of the server, for example `mkcert_domains = ["localhost", "*.localhost", "192.168.1.10"]` with `system.default_domain = "192.168.1.10"`. A mkcert cert is then created for `https://192.168.1.10`.
+- **Same user:** the mkcert CA is per user. `mkcert -install` has to be run as the user which runs the OpenRun server (or the `CAROOT` env variable set for the server), otherwise mkcert creates a new CA which no browser trusts. The server logs the mkcert CA location when it starts, and a warning if there is no CA there.
+- **Other machines:** a browser on another machine trusts the certs only after the mkcert root CA (`rootCA.pem` in the folder printed by `mkcert -CAROOT`) is installed on that machine.
 
 ## Enable Automatic Signed Certificate
 

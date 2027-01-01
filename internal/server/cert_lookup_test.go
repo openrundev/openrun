@@ -5,8 +5,15 @@ package server
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"net"
 	"os"
 	"path/filepath"
@@ -53,7 +60,7 @@ func TestIsValidCertHostname(t *testing.T) {
 	}
 }
 
-var defaultMkcertDomains = []string{"localhost", "*.localhost", "*.test", "*.local", "*.internal", "*.home.arpa"}
+var defaultMkcertDomains = []string{"localhost", "*.localhost", "127.0.0.1", "*.test", "*.local", "*.internal", "*.home.arpa"}
 
 func TestIsMkcertDomain(t *testing.T) {
 	tests := []struct {
@@ -68,6 +75,8 @@ func TestIsMkcertDomain(t *testing.T) {
 		{defaultMkcertDomains, "app.local", true},
 		{defaultMkcertDomains, "svc.internal", true},
 		{defaultMkcertDomains, "nas.home.arpa", true},
+		{defaultMkcertDomains, "127.0.0.1", true},
+		{defaultMkcertDomains, "127.0.0.2", false},
 		{defaultMkcertDomains, "example.com", false},
 		{defaultMkcertDomains, "localhost.com", false},
 		{defaultMkcertDomains, "applocalhost", false},
@@ -486,7 +495,8 @@ func TestDefaultCertExistingFiles(t *testing.T) {
 		t.Helper()
 		src := t.TempDir()
 		srcCert, srcKey := filepath.Join(src, "c.crt"), filepath.Join(src, "c.key")
-		if err := GenerateSelfSignedCertificate(srcCert, srcKey, time.Hour); err != nil {
+		// Valid for a year: a self signed cert close to its expiry is recreated
+		if err := GenerateSelfSignedCertificate(srcCert, srcKey, 365*24*time.Hour); err != nil {
 			t.Fatal(err)
 		}
 		for from, to := range map[string]string{srcCert: certPath, srcKey: keyPath} {
@@ -578,5 +588,273 @@ func TestNoSNIDefaultCertConfigDefault(t *testing.T) {
 	}
 	if !config.Https.NoSNIDefaultCert {
 		t.Fatal("no_sni_default_cert should default to true")
+	}
+}
+
+// writeTestCert creates a self signed cert pair with the given issuer
+// organization, SAN entries and expiry
+func writeTestCert(t *testing.T, certPath, keyPath, org string, names []string, notAfter time.Time) []byte {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{Organization: []string{org}},
+		NotBefore:             time.Now().Add(-48 * time.Hour),
+		NotAfter:              notAfter,
+		BasicConstraintsValid: true,
+	}
+	for _, name := range names {
+		if ip := net.ParseIP(name); ip != nil {
+			template.IPAddresses = append(template.IPAddresses, ip)
+		} else {
+			template.DNSNames = append(template.DNSNames, name)
+		}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return der
+}
+
+// fakeConn is a connection with only a local address, for handshakes without SNI
+type fakeConn struct {
+	net.Conn
+	local net.Addr
+}
+
+func (c fakeConn) LocalAddr() net.Addr { return c.local }
+
+func (f *certLookupFixture) getByIP(ip string) []byte {
+	f.t.Helper()
+	cert, err := f.provider.GetCertificate(&tls.ClientHelloInfo{
+		Conn: fakeConn{local: &net.TCPAddr{IP: net.ParseIP(ip), Port: 443}}})
+	if err != nil {
+		f.t.Fatalf("GetCertificate for %s failed: %v", ip, err)
+	}
+	return cert.Certificate[0]
+}
+
+// A handshake without SNI (client connecting by IP address) uses the local IP
+// address of the connection as the name
+func TestDiskCertProviderIPAddress(t *testing.T) {
+	f := newCertLookupFixture(t, []string{"192.168.9.60", "10.0.0.5"}, "")
+	f.https.MkcertDomains = append([]string{"192.168.9.60"}, defaultMkcertDomains...)
+	var err error
+	if f.provider.mkcertDomains, err = parseMkcertDomains(f.https.MkcertDomains); err != nil {
+		t.Fatal(err)
+	}
+
+	// Served IP which is a mkcert domain: mkcert cert is created
+	if got := f.getByIP("192.168.9.60"); !bytes.Equal(got, f.mkcert) {
+		t.Errorf("expected mkcert generated cert for served IP")
+	}
+	certPath := filepath.Join(f.certDir, "192.168.9.60.crt")
+	keyPath := filepath.Join(f.certDir, "192.168.9.60.key")
+	wantCalls := []string{"-cert-file " + certPath + " -key-file " + keyPath + " -- 192.168.9.60"}
+	if calls := f.mkcertCalls(); strings.Join(calls, "|") != strings.Join(wantCalls, "|") {
+		t.Errorf("mkcert calls = %q, want %q", calls, wantCalls)
+	}
+
+	// Served IP which is not a mkcert domain: default cert, then the cert files once present
+	if got := f.getByIP("10.0.0.5"); !bytes.Equal(got, f.defaultLeaf()) {
+		t.Errorf("expected default cert for IP without cert files")
+	}
+	ipCert := filepath.Join(f.certDir, "10.0.0.5")
+	leaf := writeTestCert(t, ipCert+".crt", ipCert+".key", "Test CA", []string{"10.0.0.5"}, time.Now().Add(time.Hour))
+	if got := f.getByIP("10.0.0.5"); !bytes.Equal(got, leaf) {
+		t.Errorf("expected cert files from disk for served IP")
+	}
+
+	// IP which is not served, IPv6 and connections without an address: default cert
+	for _, ip := range []string{"172.16.0.9", "::1", "0.0.0.0"} {
+		if got := f.getByIP(ip); !bytes.Equal(got, f.defaultLeaf()) {
+			t.Errorf("expected default cert for %s", ip)
+		}
+	}
+	if got := f.get(""); !bytes.Equal(got, f.defaultLeaf()) {
+		t.Errorf("expected default cert without SNI and connection")
+	}
+	if calls := f.mkcertCalls(); len(calls) != 1 {
+		t.Errorf("unexpected mkcert runs %q", calls)
+	}
+}
+
+// _.<parent>.crt is used for the subdomains the wildcard cert is valid for
+func TestDiskCertProviderWildcardFile(t *testing.T) {
+	f := newCertLookupFixture(t, []string{"app.example.com", "a.b.example.com", "example.com", "app.localhost", "app.other.com"}, "")
+
+	wildcard := filepath.Join(f.certDir, "_.example.com")
+	wildcardLeaf := writeTestCert(t, wildcard+".crt", wildcard+".key", "Test CA",
+		[]string{"*.example.com", "example.com"}, time.Now().Add(time.Hour))
+
+	if got := f.get("app.example.com"); !bytes.Equal(got, wildcardLeaf) {
+		t.Errorf("expected wildcard cert for subdomain")
+	}
+	// A wildcard covers one label, and not the parent domain itself
+	for _, name := range []string{"a.b.example.com", "example.com"} {
+		if got := f.get(name); !bytes.Equal(got, f.defaultLeaf()) {
+			t.Errorf("expected default cert for %s", name)
+		}
+	}
+
+	// The wildcard file is used only if the cert is valid for the domain
+	mismatch := filepath.Join(f.certDir, "_.other.com")
+	writeTestCert(t, mismatch+".crt", mismatch+".key", "Test CA", []string{"*.example.com"}, time.Now().Add(time.Hour))
+	if got := f.get("app.other.com"); !bytes.Equal(got, f.defaultLeaf()) {
+		t.Errorf("expected default cert for wildcard file with another domain")
+	}
+
+	// The cert for the exact domain has priority, a wildcard file has priority over mkcert
+	exact := filepath.Join(f.certDir, "app.example.com")
+	exactLeaf := writeTestCert(t, exact+".crt", exact+".key", "Test CA", []string{"app.example.com"}, time.Now().Add(time.Hour))
+	if got := f.get("app.example.com"); !bytes.Equal(got, exactLeaf) {
+		t.Errorf("expected exact domain cert over the wildcard cert")
+	}
+	if calls := f.mkcertCalls(); len(calls) != 0 {
+		t.Errorf("mkcert should not run, got %q", calls)
+	}
+}
+
+// With one file of the pair present, mkcert must not overwrite it
+func TestDiskCertProviderIncompletePair(t *testing.T) {
+	f := newCertLookupFixture(t, []string{"app.localhost"}, "")
+	keyPath := filepath.Join(f.certDir, "app.localhost.key")
+	if err := os.WriteFile(keyPath, []byte("existing key"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.get("app.localhost"); !bytes.Equal(got, f.defaultLeaf()) {
+		t.Errorf("expected default cert for incomplete pair")
+	}
+	if calls := f.mkcertCalls(); len(calls) != 0 {
+		t.Errorf("mkcert should not run for an incomplete pair, got %q", calls)
+	}
+	if data, err := os.ReadFile(keyPath); err != nil || string(data) != "existing key" {
+		t.Errorf("existing key file was modified: %q %v", data, err)
+	}
+}
+
+// An expiring cert created by mkcert is recreated, other certs are left as they are
+func TestDiskCertProviderMkcertRenewal(t *testing.T) {
+	f := newCertLookupFixture(t, []string{"app.localhost", "own.localhost", "app.example.com"}, "")
+
+	expiring := time.Now().Add(certRenewBefore - time.Hour)
+	mkcertPair := filepath.Join(f.certDir, "app.localhost")
+	writeTestCert(t, mkcertPair+".crt", mkcertPair+".key", mkcertIssuerOrg, []string{"app.localhost"}, expiring)
+	for range 2 {
+		if got := f.get("app.localhost"); !bytes.Equal(got, f.mkcert) {
+			t.Errorf("expected expiring mkcert cert to be recreated")
+		}
+	}
+	if calls := f.mkcertCalls(); len(calls) != 1 {
+		t.Errorf("expected one mkcert run, got %q", calls)
+	}
+
+	// Not created by mkcert, and a mkcert cert for a domain outside mkcert_domains: not touched
+	ownPair := filepath.Join(f.certDir, "own.localhost")
+	ownLeaf := writeTestCert(t, ownPair+".crt", ownPair+".key", "Test CA", []string{"own.localhost"}, expiring)
+	otherPair := filepath.Join(f.certDir, "app.example.com")
+	otherLeaf := writeTestCert(t, otherPair+".crt", otherPair+".key", mkcertIssuerOrg, []string{"app.example.com"}, time.Now().Add(-time.Hour))
+	if got := f.get("own.localhost"); !bytes.Equal(got, ownLeaf) {
+		t.Errorf("cert not created by mkcert was replaced")
+	}
+	if got := f.get("app.example.com"); !bytes.Equal(got, otherLeaf) {
+		t.Errorf("cert outside mkcert_domains was replaced")
+	}
+	if calls := f.mkcertCalls(); len(calls) != 1 {
+		t.Errorf("unexpected mkcert runs %q", calls)
+	}
+}
+
+// A failed renewal keeps serving the existing mkcert cert
+func TestDiskCertProviderMkcertRenewalFailure(t *testing.T) {
+	f := newCertLookupFixture(t, []string{"app.localhost"}, `exit 1`)
+	pair := filepath.Join(f.certDir, "app.localhost")
+	leaf := writeTestCert(t, pair+".crt", pair+".key", mkcertIssuerOrg, []string{"app.localhost"}, time.Now().Add(-time.Hour))
+	for range 3 {
+		if got := f.get("app.localhost"); !bytes.Equal(got, leaf) {
+			t.Errorf("expected the existing cert when the renewal fails")
+		}
+	}
+	if calls := f.mkcertCalls(); len(calls) != 1 {
+		t.Errorf("failed renewal should not be retried immediately, got %d runs", len(calls))
+	}
+}
+
+// The self signed default cert is recreated close to its expiry, a default
+// cert from another source is not
+func TestDefaultCertRenewal(t *testing.T) {
+	logger := types.NewLogger(&types.LogConfig{Level: "WARN"})
+	get := func(certDir string) []byte {
+		t.Helper()
+		cert, err := loadDefaultCertificate(logger, certDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert.Certificate[0]
+	}
+
+	certDir := t.TempDir()
+	certPath, keyPath := filepath.Join(certDir, DEFAULT_CERT_FILE), filepath.Join(certDir, DEFAULT_KEY_FILE)
+	if err := GenerateSelfSignedCertificate(certPath, keyPath, certRenewBefore-time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	old := loadLeaf(t, certPath, keyPath)
+	renewed := get(certDir)
+	if bytes.Equal(renewed, old) {
+		t.Fatal("expiring self signed default cert was not recreated")
+	}
+	if !bytes.Equal(renewed, loadLeaf(t, certPath, keyPath)) || !bytes.Equal(renewed, get(certDir)) {
+		t.Fatal("recreated default cert is not the one on disk")
+	}
+	leaf, err := x509.ParseCertificate(renewed)
+	if err != nil || time.Until(leaf.NotAfter) < 300*24*time.Hour {
+		t.Fatalf("unexpected expiry for recreated cert: %v", err)
+	}
+	if entries, _ := os.ReadDir(certDir); len(entries) != 2 {
+		t.Errorf("unexpected files left in cert dir: %v", entries)
+	}
+
+	ownDir := t.TempDir()
+	ownCert, ownKey := filepath.Join(ownDir, DEFAULT_CERT_FILE), filepath.Join(ownDir, DEFAULT_KEY_FILE)
+	ownLeaf := writeTestCert(t, ownCert, ownKey, "Test CA", []string{"example.com"}, time.Now().Add(-time.Hour))
+	for range 2 {
+		if !bytes.Equal(get(ownDir), ownLeaf) {
+			t.Fatal("default cert not created by the server was replaced")
+		}
+	}
+}
+
+func TestAuthCallbackDomainIPDefaultDomain(t *testing.T) {
+	tests := []struct {
+		authDomain, defaultDomain, want string
+		ok                              bool
+	}{
+		{"auth.", "example.com", "auth.example.com", true},
+		{"auth.", "192.168.9.60", "", false},
+		{"auth.", "::1", "", false},
+		{"auth.", "", "", false},
+		{"login.example.com", "192.168.9.60", "login.example.com", true},
+	}
+	for _, tc := range tests {
+		cfg := &types.ServerConfig{}
+		cfg.Security.AuthCallbackDomain = tc.authDomain
+		cfg.System.DefaultDomain = tc.defaultDomain
+		if got, ok := resolveAuthCallbackDomain(cfg); got != tc.want || ok != tc.ok {
+			t.Errorf("resolveAuthCallbackDomain(%q, %q) = %q %v, want %q %v", tc.authDomain, tc.defaultDomain, got, ok, tc.want, tc.ok)
+		}
 	}
 }

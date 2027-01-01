@@ -98,6 +98,7 @@ The login page is served only from a dedicated **auth callback domain**, so an a
 - The domain is `security.auth_callback_domain` (default `auth.`): a trailing `.` is a prefix combined with `system.default_domain` (giving `auth.<default_domain>`), and a value without a trailing `.` is used as a full domain.
 - No apps can be created on this domain, and the login page is served under a strict Content-Security-Policy with framing disabled.
 - The domain must resolve to the OpenRun server (add a DNS record or wildcard alongside your app domains).
+- An IP address cannot have a subdomain. When `system.default_domain` is an IP address, the `auth.` prefix gives no auth callback domain: browsers get the HTTP Basic prompt instead of the login page. Set `auth_callback_domain` to a full domain name which resolves to the server to use the login page.
 - The same domain serves the login and consent pages of the OAuth authorization server used by the [remote CLI and MCP clients]({{< ref "remoteaccess" >}}), for the same reason.
 
 ### Login rate limit
