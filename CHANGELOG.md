@@ -7,6 +7,8 @@ This project uses a date based versioning system for tip releases.
 
 ## [Unreleased]
 
+## [v1.2701.20] - 2027-01-02
+
 ### Added
 
 - ACME DNS-01 challenge through an external script, for servers which the CA cannot reach (private networks) and for wildcard certificates. `https.dns_challenge_script` names a program which creates and deletes the challenge TXT record (`<script> present|cleanup <fqdn> <value>`, the arguments of lego's `exec` provider), and `dns_challenge_domains` lists the names, wildcards included, which are obtained at server start and kept renewed. OpenRun does the ACME flow and holds the keys; certificates are in the metadata database, so it works with multiple servers. The script is static config only, is checked for ownership and permissions, is pinned by hash at server start, gets only the env in `[https.dns_challenge_env]` and its output is not logged. See [DNS based TLS certificates](https://openrun.dev/docs/configuration/tls/#dns-based-tls-certificates). #138
