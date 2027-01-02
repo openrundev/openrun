@@ -246,7 +246,8 @@ Most server sections are documented on their own pages:
 
 | Section | Page |
 | :--- | :--- |
-| `[http]`, `[https]` and the domain settings in `[system]` | [Ports and Certificates]({{< ref "networking" >}}) |
+| `[http]`, `[https]` and the domain settings in `[system]` | [Ports and Domains]({{< ref "networking" >}}) |
+| TLS certificate settings in `[https]` | [TLS Certificates]({{< ref "tls" >}}) |
 | Security settings | [Security]({{< ref "security" >}}) |
 | `[api]` | [Remote API and MCP]({{< ref "remoteaccess" >}}) |
 | Secrets | [Secrets]({{< ref "secrets" >}}) |

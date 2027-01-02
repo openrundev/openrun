@@ -1,0 +1,42 @@
+# ACME DNS-01 challenge script, phase 3: the server is restarted with
+# dns_challenge_domains = ["dns.example.test"] and dns_challenge_on_demand = true
+config:
+  env:
+    CL_CONFIG_FILE: config_dns.toml
+    GOCOVERDIR: ${GOCOVERDIR}/../client
+    MAIN_HTTPS_PORT: ${MAIN_HTTPS_PORT}
+    DNS_TEST_HTTP_PORT: ${DNS_TEST_HTTP_PORT}
+tests:
+  dnso010: ## no issuance is started for the app domain until it is used
+    command: sh -c 'sleep 3; curl -s http://127.0.0.1:${DNS_TEST_HTTP_PORT}/history | grep -c other.example.test'
+    stdout:
+      exactly: "0"
+    exit-code: 1
+  dnso020: ## the first handshake for the served domain does not wait for the issuance, it gets the default cert
+    command: openssl s_client -connect 127.0.0.1:${MAIN_HTTPS_PORT} -servername other.example.test </dev/null 2>/dev/null | openssl x509 -noout -issuer -nameopt RFC2253
+    stdout: O=OpenRun Server
+  dnso030: ## the cert is obtained in the background and then served
+    command: |
+      for i in $(seq 1 90); do
+        out=$(openssl s_client -connect 127.0.0.1:${MAIN_HTTPS_PORT} -servername other.example.test </dev/null 2>/dev/null | openssl x509 -noout -text 2>/dev/null)
+        echo "$out" | grep -q Pebble && break
+        sleep 1
+      done
+      echo "$out"
+    stdout:
+      contains:
+        - Pebble Intermediate CA
+        - DNS:other.example.test
+  dnso040: ## one issuance for the domain
+    command: curl -s http://127.0.0.1:${DNS_TEST_HTTP_PORT}/history | grep -c "^present _acme-challenge.other.example.test. "
+    stdout:
+      exactly: "1"
+  dnso050: ## a domain which is not served does not start an issuance
+    command: |
+      openssl s_client -connect 127.0.0.1:${MAIN_HTTPS_PORT} -servername unknown.example.test </dev/null 2>/dev/null | openssl x509 -noout -issuer -nameopt RFC2253
+      sleep 3
+      echo "unknown: $(curl -s http://127.0.0.1:${DNS_TEST_HTTP_PORT}/history | grep -c unknown.example.test)"
+    stdout:
+      contains:
+        - O=OpenRun Server
+        - "unknown: 0"

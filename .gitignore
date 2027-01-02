@@ -34,3 +34,4 @@
 
 go.work
 go.work.sum
+/tests/dns_work/

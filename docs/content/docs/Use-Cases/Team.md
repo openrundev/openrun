@@ -125,14 +125,14 @@ As the regular user (since `openrun` user might not have sudo access), run `sudo
 
 ## TLS Certificates
 
-OpenRun supports automatic [TLS certificates]({{< ref "docs/configuration/networking/#enable-automatic-signed-certificate" >}}) using TLS-ALPN on port 443 or HTTP-01 on port 80. Public certificate authorities must be able to reach the selected challenge port. For private deployments, use your own certificates or an [internal ACME CA]({{< ref "docs/configuration/networking/#custom-acme-server" >}}) that can reach the server.
+OpenRun supports automatic [TLS certificates]({{< ref "docs/configuration/tls/#automatic-certificates" >}}) using TLS-ALPN on port 443 or HTTP-01 on port 80. Public certificate authorities must be able to reach the selected challenge port. For private deployments, use your own certificates or an [internal ACME CA]({{< ref "docs/configuration/tls/#custom-acme-server" >}}) that can reach the server. With a public domain, the [DNS challenge]({{< ref "docs/configuration/tls/#dns-based-tls-certificates" >}}) gets Let's Encrypt certificates for a server which the CA cannot reach.
 
-In this scenario, since the node is behind a VPN, TLS certs will have to be [managed manually]({{< ref "docs/configuration/networking/#tls-certificates" >}}). Create the cert files and place them in `/var/lib/openrun/config/certificates`:
+In this scenario, the node is behind a VPN and the TLS certs are [managed manually]({{< ref "docs/configuration/tls/#certificate-lookup" >}}). Create the cert files and place them in `/var/lib/openrun/config/certificates`:
 
 | Files | Used for |
 | :--- | :--- |
 | `default.crt` and `default.key` | Default certificate file and key file for all domains |
-| `example.com.pem` and `example.com.key` | Certificate for the `example.com` domain |
+| `example.com.crt` and `example.com.key` | Certificate for the `example.com` domain |
 
 ## RBAC Config
 

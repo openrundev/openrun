@@ -110,6 +110,9 @@ jobs:
           cd "$OPENRUN_HOME"
 
           go install github.com/commander-cli/commander/v2/cmd/commander@v2.5.0
+          # The Pebble test CA for the ACME DNS challenge suite is installed by
+          # run_cli_tests.sh into ~/.cache/openrun-tests on first use. That
+          # folder stays on the self-hosted runner, so no cache step is needed
           # Using a self-hosted runner, use Docker for container tests
           MAKE_TEST_ARGS=(CONTAINER_COMMANDS=docker POSTGRES=1 MYSQL=1 REDIS=1 SEAWEEDFS=1)
 

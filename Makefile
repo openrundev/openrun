@@ -28,6 +28,10 @@ GOVULNCHECK = GOWORK=off go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_
 # tests/run_cli_tests.sh flags, settable from the make command line, e.g.
 # `make int CONTAINER_COMMANDS=docker POSTGRES=1`. RUN_CLI_TEST_ARGS is an
 # escape hatch for anything not covered by a dedicated variable.
+# PEBBLE is on by default: the ACME DNS challenge suite runs against the
+# Pebble test CA, installed with go install on first use (needs network)
+# and kept in ~/.cache/openrun-tests.
+# `make int PEBBLE=` skips it, PEBBLE_BIN names an existing pebble binary.
 CONTAINER_COMMANDS ?=
 CONTAINER_TOOL ?=
 POSTGRES ?=
@@ -41,6 +45,8 @@ S3_URL ?=
 KUBE_REGISTRY ?=
 KUBE_NAMESPACE ?=
 DR ?=
+PEBBLE ?= 1
+PEBBLE_BIN ?=
 SKIP_BUILD ?=
 RUN_CLI_TEST_ARGS ?=
 RUN_CLI_TESTS_FLAGS = --home $(OPENRUN_HOME) \
@@ -57,6 +63,7 @@ RUN_CLI_TESTS_FLAGS = --home $(OPENRUN_HOME) \
   $(if $(KUBE_REGISTRY),--kube-registry $(KUBE_REGISTRY)) \
   $(if $(KUBE_NAMESPACE),--kube-namespace $(KUBE_NAMESPACE)) \
   $(if $(DR),--dr) \
+  $(if $(PEBBLE_BIN),--pebble-bin $(PEBBLE_BIN),$(if $(PEBBLE),--pebble)) \
   $(if $(SKIP_BUILD),--skip-build) \
   $(RUN_CLI_TEST_ARGS)
 

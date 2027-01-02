@@ -79,7 +79,6 @@ acme_eab_key_id = ""                           # ACME External Account Binding k
 acme_eab_mac_key = ""                          # ACME External Account Binding MAC key, required by some CAs
 enable_http_challenge = false                  # answer ACME HTTP-01 challenges on the HTTP port (in addition to TLS-ALPN)
 cert_location = "$OPENRUN_HOME/config/certificates" # where to look for existing certificate files
-storage_location = "$OPENRUN_HOME/run/certmagic"    # where to cache dynamically created certificates
 disable_client_certs = true                    # disable client certs for HTTPS
 acme_key_type = "p384"                         # key type for certificates obtained through ACME: p384, p256 (the default of
                                                # earlier versions), rsa4096 or rsa2048
@@ -87,6 +86,20 @@ strict_key_exchange = false                    # true: accept only the ML-KEM hy
                                                # exchanges. Clients which support only X25519 or P-256 are then refused
 no_sni_default_cert = true                     # when ACME is enabled, serve the default cert (default.crt in cert_location, self signed
                                                # if missing) for TLS handshakes without SNI. false: refuse those handshakes
+dns_challenge_script = ""                      # absolute path of a program which sets the TXT record for the ACME DNS-01 challenge, run as
+                                               # "<script> present|cleanup <fqdn> <value>". When set, DNS-01 is the only challenge used
+dns_challenge_domains = []                     # names to get certs for at server start, wildcards allowed: ["example.com", "*.example.com"]
+dns_challenge_on_demand = true                 # get a cert in the background for a served domain not covered by dns_challenge_domains,
+                                               # when the domain is first used. false: such domains get the default cert
+dns_challenge_log_output = false               # log the output of the script (it can contain credentials), for debugging a script
+dns_challenge_override_domain = ""             # record to write the TXT value to, when _acme-challenge.<domain> is a CNAME to it
+dns_challenge_script_timeout = "60s"           # max run time for the script
+dns_propagation_timeout = "2m"                 # max wait for the TXT record to be visible, "-1" skips the check
+dns_propagation_delay = "0s"                   # wait before the propagation check starts
+dns_resolvers = []                             # DNS resolvers for the zone lookup and propagation check, system resolvers if empty
+# dns_challenge_env is set as a table, the values can be secret templates:
+# [https.dns_challenge_env]
+# CF_DNS_API_TOKEN = '{{secret_from "env" "CF_TOKEN"}}'
 
 [api]                            # remote management API surfaces: [api.mcp] (/_openrun/mcp) and
                                  # [api.rest] (management REST over TCP, the remote CLI). Both are off

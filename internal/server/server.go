@@ -247,6 +247,9 @@ type Server struct {
 	cleanupVersionsCtx    context.Context
 	cleanupVersionsCancel context.CancelFunc
 	cleanupVersionsMu     sync.Mutex
+	// dnsCertsCancel stops the certificate management started for the DNS
+	// challenge script (an issuance or a running script) during shutdown
+	dnsCertsCancel context.CancelFunc
 	// providerMutex serializes binding provider installs, uninstalls and
 	// reconciles on this node: concurrent mutations of the same provider's
 	// binary and registrations must not interleave.
@@ -1277,6 +1280,16 @@ func updateConfigSecrets(config *types.ServerConfig, evalSecret func(string) (st
 		config.NodeConfig[key] = val
 	}
 
+	// Resolved once at startup, so the env of the DNS challenge script
+	// cannot use the db secret provider
+	for k, v := range config.Https.DNSChallengeEnv {
+		resolved, err := evalSecret(v)
+		if err != nil {
+			return fmt.Errorf("resolving https dns_challenge_env %q: %w", k, err)
+		}
+		config.Https.DNSChallengeEnv[k] = resolved
+	}
+
 	for k, v := range config.Telemetry.Headers {
 		resolved, err := evalSecret(v)
 		if err != nil {
@@ -1872,31 +1885,74 @@ func (s *Server) setupHTTPSServer() (*http.Server, error) {
 		certmagic.DefaultACME.Logger = certmagic.Default.Logger
 		certmagic.Default.OnEvent = s.logCertmagicEvent
 
+		var dnsSettings *dnsChallengeSettings
+		if dnsChallengeEnabled(&s.Config().Https) {
+			// DNS-01 through the script is the only challenge. Set on the
+			// issuer template before the config is created from it
+			var err error
+			if dnsSettings, err = loadDNSChallengeSettings(&s.Config().Https); err != nil {
+				return nil, err
+			}
+			configureDNSChallenge(&certmagic.DefaultACME,
+				newExecDNSProvider(s.Logger, dnsSettings, s.db.GetCertStorage()), certmagic.Default.Logger)
+			s.Info().Msgf("ACME DNS challenge script %s, domains %v, on demand %t",
+				dnsSettings.scriptPath, dnsSettings.domains, dnsSettings.onDemand)
+		}
+
 		magicConfig := certmagic.NewDefault()
 		if len(magicConfig.Issuers) > 0 {
 			if issuer, ok := magicConfig.Issuers[0].(*certmagic.ACMEIssuer); ok {
 				s.acmeIssuer = issuer // retained for answering HTTP-01 challenges on the HTTP port
 			}
 		}
-		magicConfig.OnDemand = &certmagic.OnDemandConfig{
-			DecisionFunc: func(ctx context.Context, name string) error {
-				allowed, err := s.certDomainAllowed(name)
-				if err != nil {
-					return err
-				}
-				if !allowed {
-					return fmt.Errorf("unknown domain %s", name)
-				}
-				return nil
-			},
-		}
 		tlsConfig = magicConfig.TLSConfig()
 		tlsConfig.NextProtos = append([]string{"h2", "http/1.1"}, tlsConfig.NextProtos...)
-		// Handshakes without SNI get the default cert, see noSNIDefaultCert
-		tlsConfig.GetCertificate = noSNIDefaultCert(s.Logger,
-			func() *types.HttpsConfig { return &s.Config().Https }, magicConfig.GetCertificate)
+		if dnsSettings != nil {
+			// No OnDemand: certmagic obtains the listed names now and renews
+			// them in the background. Names without a managed cert are
+			// handled by dnsModeCerts
+			if s.acmeIssuer == nil {
+				return nil, fmt.Errorf("no ACME issuer configured for the DNS challenge")
+			}
+			var manageCtx context.Context
+			manageCtx, s.dnsCertsCancel = context.WithCancel(context.Background())
+			dnsCerts := &dnsModeCerts{
+				Logger:        s.Logger,
+				config:        func() *types.HttpsConfig { return &s.Config().Https },
+				magic:         magicConfig,
+				issuerKey:     s.acmeIssuer.IssuerKey(),
+				domains:       dnsSettings.domains,
+				onDemand:      dnsSettings.onDemand,
+				domainAllowed: s.certDomainAllowed,
+				manageCtx:     manageCtx,
+				names:         map[string]*dnsNameState{},
+			}
+			if err := magicConfig.ManageAsync(dnsCerts.manageCtx, dnsSettings.domains); err != nil {
+				return nil, fmt.Errorf("error starting certificate management for dns_challenge_domains: %w", err)
+			}
+			tlsConfig.GetCertificate = dnsCerts.GetCertificate
+		} else {
+			magicConfig.OnDemand = &certmagic.OnDemandConfig{
+				DecisionFunc: func(ctx context.Context, name string) error {
+					allowed, err := s.certDomainAllowed(name)
+					if err != nil {
+						return err
+					}
+					if !allowed {
+						return fmt.Errorf("unknown domain %s", name)
+					}
+					return nil
+				},
+			}
+			// Handshakes without SNI get the default cert, see noSNIDefaultCert
+			tlsConfig.GetCertificate = noSNIDefaultCert(s.Logger,
+				func() *types.HttpsConfig { return &s.Config().Https }, magicConfig.GetCertificate)
+		}
 		tlsConfig.MinVersion = tls.VersionTLS12
 	} else {
+		if dnsChallengeEnabled(&s.Config().Https) {
+			return nil, fmt.Errorf("https dns_challenge_script requires ACME to be enabled, set service_email or acme_ca_url")
+		}
 		// Certmagic is disabled, use certs from disk or create self signed ones
 		certProvider, err := newDiskCertProvider(s.Logger, func() *types.HttpsConfig { return &s.Config().Https },
 			mkcertPath, s.certDomainAllowed)
@@ -2023,6 +2079,9 @@ func (s *Server) Stop(ctx context.Context) error {
 		// we wait for the worker to exit.
 		if s.cleanupVersionsCancel != nil {
 			s.cleanupVersionsCancel()
+		}
+		if s.dnsCertsCancel != nil {
+			s.dnsCertsCancel()
 		}
 		// Wait for an active cleanup worker before closing the metadata pool.
 		s.cleanupVersionsMu.Lock() //nolint:staticcheck // lock acquisition waits for cleanup

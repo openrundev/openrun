@@ -55,11 +55,17 @@ func TestServerConfig(t *testing.T) {
 	testutil.AssertEqualsString(t, "email", "", c.Https.ServiceEmail)
 	testutil.AssertEqualsBool(t, "https staging", true, c.Https.UseStaging)
 	testutil.AssertEqualsString(t, "acme ca url", "", c.Https.ACMECAUrl)
+	testutil.AssertEqualsString(t, "dns challenge script", "", c.Https.DNSChallengeScript)
+	testutil.AssertEqualsInt(t, "dns challenge domains", 0, len(c.Https.DNSChallengeDomains))
+	testutil.AssertEqualsBool(t, "dns challenge on demand", true, c.Https.DNSChallengeOnDemand)
+	testutil.AssertEqualsBool(t, "dns challenge log output", false, c.Https.DNSChallengeLogOutput)
+	testutil.AssertEqualsString(t, "dns challenge script timeout", "60s", c.Https.DNSChallengeScriptTimeout)
+	testutil.AssertEqualsString(t, "dns propagation timeout", "2m", c.Https.DNSPropagationTimeout)
+	testutil.AssertEqualsString(t, "dns propagation delay", "0s", c.Https.DNSPropagationDelay)
 	testutil.AssertEqualsString(t, "acme ca cert", "", c.Https.ACMECACert)
 	testutil.AssertEqualsString(t, "acme eab key id", "", c.Https.ACMEEABKeyId)
 	testutil.AssertEqualsString(t, "acme eab mac key", "", c.Https.ACMEEABMacKey)
 	testutil.AssertEqualsBool(t, "enable http challenge", false, c.Https.EnableHTTPChallenge)
-	testutil.AssertEqualsString(t, "storage", "$OPENRUN_HOME/run/certmagic", c.Https.StorageLocation)
 	testutil.AssertEqualsString(t, "cache", "$OPENRUN_HOME/config/certificates", c.Https.CertLocation)
 
 	// System settings

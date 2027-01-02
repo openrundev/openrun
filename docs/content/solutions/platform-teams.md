@@ -57,7 +57,7 @@ OpenRun runs as a single binary on a Linux server with Docker or Podman. The sam
 
 - [OpenTelemetry]({{< ref "docs/configuration/telemetry/" >}}) export for requests, container lifecycle events, traces and metrics
 - [Secrets management]({{< ref "docs/configuration/secrets/" >}}) through AWS Secrets Manager, HashiCorp Vault and other providers
-- Automatic [TLS certificates]({{< ref "docs/configuration/networking/#enable-automatic-signed-certificate" >}}) with domain based and path based routing
+- Automatic [TLS certificates]({{< ref "docs/configuration/tls/#automatic-certificates" >}}) with domain based and path based routing
 - A browser-based [management console]({{< ref "console-tour" >}}) for apps, syncs, service bindings, containers, audit logs and server config
 - A [remote CLI, REST API and MCP endpoint]({{< ref "docs/configuration/remoteaccess/" >}}) with scoped API keys, so the server can be managed from a laptop or by an AI agent
 

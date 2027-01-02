@@ -76,6 +76,16 @@ func TestConfigureACMEIssuerReapply(t *testing.T) {
 	if issuer.ExternalAccount != nil {
 		t.Error("expected external account to be cleared")
 	}
+
+	// The DNS challenge settings do not stay on the template either
+	configureDNSChallenge(&issuer, &execDNSProvider{settings: &dnsChallengeSettings{}}, nil)
+	if issuer.DNS01Solver == nil || !issuer.DisableTLSALPNChallenge || !issuer.DisableHTTPChallenge {
+		t.Error("expected DNS-01 to be the only challenge")
+	}
+	testutil.AssertNoError(t, configureACMEIssuer(&types.HttpsConfig{ServiceEmail: "a@example.com", EnableHTTPChallenge: true}, &issuer))
+	if issuer.DNS01Solver != nil || issuer.DisableTLSALPNChallenge || issuer.DisableHTTPChallenge {
+		t.Error("expected the DNS challenge settings to be cleared")
+	}
 }
 
 func TestConfigureACMEIssuerCACert(t *testing.T) {

@@ -863,7 +863,6 @@ type HttpsConfig struct {
 	ACMEEABKeyId        string   `toml:"acme_eab_key_id"`
 	ACMEEABMacKey       string   `toml:"acme_eab_mac_key"`
 	EnableHTTPChallenge bool     `toml:"enable_http_challenge"`
-	StorageLocation     string   `toml:"storage_location"`
 	CertLocation        string   `toml:"cert_location"`
 	DisableClientCerts  bool     `toml:"disable_client_certs"`
 
@@ -879,6 +878,37 @@ type HttpsConfig struct {
 	// a server name (SNI) is served the default cert from the cert location
 	// (default true). When false, such handshakes are refused
 	NoSNIDefaultCert bool `toml:"no_sni_default_cert"`
+
+	// DNSChallengeScript is the absolute path of a program which creates and
+	// deletes the TXT record of the ACME DNS-01 challenge. When set (with
+	// ACME enabled), DNS-01 is the only challenge used. The program is run
+	// as "<script> present|cleanup <fqdn> <value>". Static config only
+	DNSChallengeScript string `toml:"dns_challenge_script"`
+	// DNSChallengeDomains are the names (wildcards allowed) for which certs
+	// are obtained at server start and kept renewed, one cert for each
+	DNSChallengeDomains []string `toml:"dns_challenge_domains"`
+	// DNSChallengeEnv are the env variables passed to the script, the values
+	// can be secret templates. The script does not get the server env
+	DNSChallengeEnv map[string]string `toml:"dns_challenge_env"`
+	// DNSChallengeOnDemand obtains a cert in the background for a served
+	// domain which is not covered by DNSChallengeDomains, on its first use
+	DNSChallengeOnDemand bool `toml:"dns_challenge_on_demand"`
+	// DNSChallengeLogOutput logs the output of the script. Off by default:
+	// a failing script can print its credentials
+	DNSChallengeLogOutput bool `toml:"dns_challenge_log_output"`
+	// DNSChallengeOverrideDomain is the record the TXT value is written to
+	// in place of _acme-challenge.<domain>, for a CNAME delegated challenge
+	DNSChallengeOverrideDomain string `toml:"dns_challenge_override_domain"`
+	// DNSChallengeScriptTimeout is the max run time of the script (duration)
+	DNSChallengeScriptTimeout string `toml:"dns_challenge_script_timeout"`
+	// DNSPropagationTimeout is how long to wait for the TXT record to be
+	// visible (duration), "-1" skips the check
+	DNSPropagationTimeout string `toml:"dns_propagation_timeout"`
+	// DNSPropagationDelay is the wait before the propagation check starts
+	DNSPropagationDelay string `toml:"dns_propagation_delay"`
+	// DNSResolvers are the DNS resolvers (host or host:port) for the zone
+	// lookup and the propagation check, the system resolvers if empty
+	DNSResolvers []string `toml:"dns_resolvers"`
 }
 
 // SecurityConfig is the security related configuration

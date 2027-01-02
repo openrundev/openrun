@@ -169,7 +169,7 @@ OpenRun supports the following:
 - [Staging mode](https://openrun.dev/docs/applications/lifecycle/#staging-apps) for app updates, to verify whether code and config changes work on prod before making them live
 - [Preview app](https://openrun.dev/docs/applications/lifecycle/#preview-apps) creation support, for trying out code changes
 - Support for [github integration](https://openrun.dev/docs/configuration/security/#private-repository-access), apps being directly deployed from github code
-- [Automatic SSL](https://openrun.dev/docs/configuration/networking/#enable-automatic-signed-certificate) certificate creation based on [certmagic](https://github.com/caddyserver/certmagic)
+- [Automatic SSL](https://openrun.dev/docs/configuration/tls/#automatic-certificates) certificate creation based on [certmagic](https://github.com/caddyserver/certmagic)
 - OAuth/OIDC/SAML based [authentication](https://openrun.dev/docs/configuration/authentication/#oauth-authentication)
 - Support for domain based and path based [routing](https://openrun.dev/docs/applications/routing/#request-routing) at the app level
 - Integration with [secrets managers](https://openrun.dev/docs/configuration/secrets/), to securely access secrets
@@ -265,7 +265,7 @@ Open https://localhost:25223 to see the app listing. The disk usage app is avail
 
 To install the [management console](https://openrun.dev/console-tour/) app, see [console install](https://openrun.dev/docs/installation/#install-the-console-app).
 
-See [installation](https://openrun.dev/docs/installation/) for install info. See [config options](https://openrun.dev/docs/configuration/) for configuration options. To enable Let's Encrypt certificates, see [Automatic SSL](https://openrun.dev/docs/configuration/networking/#enable-automatic-signed-certificate).
+See [installation](https://openrun.dev/docs/installation/) for install info. See [config options](https://openrun.dev/docs/configuration/) for configuration options. To enable Let's Encrypt certificates, see [Automatic SSL](https://openrun.dev/docs/configuration/tls/#automatic-certificates).
 
 The release binaries are also available at [releases](https://github.com/openrundev/openrun/releases). See [install from source](https://openrun.dev/docs/installation/#install-from-source) to build from source.
 

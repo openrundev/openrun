@@ -62,7 +62,7 @@ layout: hextra-home
 
 <!-- prettier-ignore --> {{< hextra/feature-card title="Cross-platform support" link="/docs/quickstart/#installation" subtitle="Run OpenRun consistently on Linux, Windows and macOS with Docker, Podman or Kubernetes as the container backend."  icon="globe-alt" class="openrun-feature-card openrun-feature-card-light" >}}
 
-<!-- prettier-ignore --> {{< hextra/feature-card title="Auto TLS Certificates" link="/docs/configuration/networking/#enable-automatic-signed-certificate" subtitle="Generate and renew trusted TLS certificates automatically for applications served across multiple domains, subdomains and custom hostnames, from Let's Encrypt or any ACME compatible CA."  icon="shield-check" class="openrun-feature-card openrun-feature-card-light" >}}
+<!-- prettier-ignore --> {{< hextra/feature-card title="Auto TLS Certificates" link="/docs/configuration/tls/#automatic-certificates" subtitle="Generate and renew trusted TLS certificates automatically for applications served across multiple domains, subdomains and custom hostnames, from Let's Encrypt or any ACME compatible CA."  icon="shield-check" class="openrun-feature-card openrun-feature-card-light" >}}
 
 <!-- prettier-ignore --> {{< hextra/feature-card title="Powerful access controls" link="/docs/configuration/authentication" subtitle="Protect applications with OAuth, OpenID Connect, SAML or client certificates, backed by flexible role-based access controls."  icon="globe-alt" icon="shield-check"  class="openrun-feature-card openrun-feature-card-light" >}}
 

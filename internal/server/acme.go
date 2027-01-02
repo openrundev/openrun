@@ -10,6 +10,7 @@ import (
 	"github.com/caddyserver/certmagic"
 	"github.com/mholt/acmez/v3/acme"
 	"github.com/openrundev/openrun/internal/types"
+	"go.uber.org/zap"
 )
 
 // acmeEnabled reports whether certmagic based automatic certificates are
@@ -66,5 +67,24 @@ func configureACMEIssuer(cfg *types.HttpsConfig, issuer *certmagic.ACMEIssuer) e
 	issuer.Agreed = true
 	issuer.Email = cfg.ServiceEmail
 	issuer.DisableHTTPChallenge = !cfg.EnableHTTPChallenge
+	// Set by configureDNSChallenge when the DNS challenge script is used
+	issuer.DisableTLSALPNChallenge = false
+	issuer.DNS01Solver = nil
 	return nil
+}
+
+// configureDNSChallenge makes DNS-01 through the script the only challenge
+// of the issuer template
+func configureDNSChallenge(issuer *certmagic.ACMEIssuer, provider *execDNSProvider, logger *zap.Logger) {
+	settings := provider.settings
+	issuer.DNS01Solver = &certmagic.DNS01Solver{DNSManager: certmagic.DNSManager{
+		DNSProvider:        provider,
+		PropagationTimeout: settings.propagationTimeout,
+		PropagationDelay:   settings.propagationDelay,
+		Resolvers:          settings.resolvers,
+		OverrideDomain:     settings.overrideDomain,
+		Logger:             logger,
+	}}
+	issuer.DisableTLSALPNChallenge = true
+	issuer.DisableHTTPChallenge = true
 }

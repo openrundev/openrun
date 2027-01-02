@@ -60,7 +60,7 @@ The other difference is scope. Unit is a runtime component: getting code onto th
 | CLI                                     | Yes                                                                                                                  | `unitctl`, a technical preview not recommended for production                              |
 | License                                 | Apache-2.0                                                                                                           | Apache-2.0                                                                                 |
 
-Details for the OpenRun column: [declarative app management]({{< ref "docs/applications/overview/#declarative-app-management" >}}), [app specs]({{< ref "docs/container/appspecs/" >}}), [staging apps]({{< ref "docs/applications/lifecycle/#staging-apps" >}}), [automatic TLS]({{< ref "docs/configuration/networking/#enable-automatic-signed-certificate" >}}), [authentication]({{< ref "docs/configuration/authentication/" >}}), [RBAC]({{< ref "docs/configuration/rbac/" >}}), [audit events]({{< ref "docs/applications/audit/" >}}), [secrets]({{< ref "docs/configuration/secrets/" >}}), [scale-to-zero]({{< ref "docs/container/config/#idle-shutdown" >}}), [telemetry]({{< ref "docs/configuration/telemetry/" >}}) and [Kubernetes]({{< ref "docs/container/kubernetes/" >}}).
+Details for the OpenRun column: [declarative app management]({{< ref "docs/applications/overview/#declarative-app-management" >}}), [app specs]({{< ref "docs/container/appspecs/" >}}), [staging apps]({{< ref "docs/applications/lifecycle/#staging-apps" >}}), [automatic TLS]({{< ref "docs/configuration/tls/#automatic-certificates" >}}), [authentication]({{< ref "docs/configuration/authentication/" >}}), [RBAC]({{< ref "docs/configuration/rbac/" >}}), [audit events]({{< ref "docs/applications/audit/" >}}), [secrets]({{< ref "docs/configuration/secrets/" >}}), [scale-to-zero]({{< ref "docs/container/config/#idle-shutdown" >}}), [telemetry]({{< ref "docs/configuration/telemetry/" >}}) and [Kubernetes]({{< ref "docs/container/kubernetes/" >}}).
 
 Comparison last verified on November 9, 2026 against the [NGINX Unit documentation](https://unit.nginx.org/), including the [key features](https://unit.nginx.org/keyfeatures/), [configuration](https://unit.nginx.org/configuration/), [control API](https://unit.nginx.org/controlapi/), [certificates](https://unit.nginx.org/certificates/), [status API](https://unit.nginx.org/statusapi/), [installation](https://unit.nginx.org/installation/) and [unitctl](https://unit.nginx.org/unitctl/) pages, and the [Unit GitHub repository](https://github.com/nginx/unit).
 
@@ -91,7 +91,7 @@ OpenRun polls the repo, creates newly declared apps, applies config changes and 
 
 ### Automatic TLS
 
-Unit stores certificate bundles which are uploaded through its API and can select between them using SNI. Getting the certificate and renewing it is done separately, with the Unit docs pointing to Certbot. OpenRun [issues and renews certificates automatically]({{< ref "docs/configuration/networking/#enable-automatic-signed-certificate" >}}) through ACME for the domains apps are served on.
+Unit stores certificate bundles which are uploaded through its API and can select between them using SNI. Getting the certificate and renewing it is done separately, with the Unit docs pointing to Certbot. OpenRun [issues and renews certificates automatically]({{< ref "docs/configuration/tls/#automatic-certificates" >}}) through ACME for the domains apps are served on.
 
 ### SSO and RBAC for Every App
 
@@ -132,7 +132,7 @@ Most Unit concepts have a direct OpenRun equivalent:
 | `share` action for static files               | App using the `static` or `static_disk` [spec]({{< ref "docs/container/appspecs/#static-specs" >}})                             |
 | `proxy` action                                | App using the `proxy` spec                                                                                                      |
 | `routes` matching on host and URI             | The domain and path the app is installed at                                                                                     |
-| `/certificates` uploads                       | [Automatic certificates]({{< ref "docs/configuration/networking/#enable-automatic-signed-certificate" >}}), or certificate files |
+| `/certificates` uploads                       | [Automatic certificates]({{< ref "docs/configuration/tls/#automatic-certificates" >}}), or certificate files |
 | `environment` in the app config               | App params and [secrets]({{< ref "docs/configuration/secrets/" >}})                                                             |
 | `processes` with `spare` and `idle_timeout`   | [Idle shutdown]({{< ref "docs/container/config/#idle-shutdown" >}}) of the app container                                        |
 | `isolation` with namespaces and cgroups       | Container isolation, with [resource limits]({{< ref "docs/container/overview/#container-options" >}}) per app                                     |

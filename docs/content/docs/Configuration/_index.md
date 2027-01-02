@@ -11,7 +11,8 @@ For complete configuration examples, see [use-cases]({{< ref "docs/use-cases/" >
 
 {{< cards >}}
 {{< card link="overview" title="Overview" subtitle="Understand server configuration files, environment overrides, OPENRUN_HOME and deployment settings" icon="information-circle" >}}
-{{< card link="networking" title="Ports and Certificates" subtitle="Configure ports, domains, automatic TLS certificates, authorities and application networking" icon="adjustments" >}}
+{{< card link="networking" title="Ports and Domains" subtitle="Configure the HTTP and HTTPS ports, the HTTPS redirect, default and staging domains and privileged ports" icon="adjustments" >}}
+{{< card link="tls" title="TLS Certificates" subtitle="Set up certificate files, mkcert for local development, automatic certificates through ACME and the DNS challenge" icon="lock-closed" >}}
 {{< card link="security" title="Security" subtitle="Secure administrator accounts, API access, source repositories and sensitive server operations" icon="shield-check" >}}
 {{< card link="remoteaccess" title="Remote API and MCP" subtitle="Enable remote CLI and MCP access with API keys, browser login, scoped credentials and audited operations" icon="globe-alt" >}}
 {{< card link="authentication" title="App authentication" subtitle="Protect applications with administrator, OAuth, OpenID Connect, SAML and client-certificate authentication" icon="badge-check" >}}

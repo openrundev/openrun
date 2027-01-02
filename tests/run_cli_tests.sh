@@ -61,6 +61,15 @@ Containers:
                                TEST_S3_BUCKET, TEST_S3_ACCESS_KEY and
                                TEST_S3_SECRET_KEY to be set in the environment
 
+ACME:
+  --pebble                    Run the ACME DNS-01 challenge script suite
+                               (test_dns_challenge.yaml) against the Pebble
+                               test CA. It is installed with "go install"
+                               on first use (needs network) and kept in
+                               \$OPENRUN_TEST_CACHE_DIR/pebble-<version>
+                               (default ~/.cache/openrun-tests)
+  --pebble-bin PATH           Use an existing pebble binary (implies --pebble)
+
 Kubernetes (only runs when --kube-registry is set):
   --kube-registry URL      Container registry the Kubernetes suite pushes to
   --kube-namespace NAME     Namespace to use (default: openrun-cli-test-$$)
@@ -101,6 +110,11 @@ FORWARD_AUTH_CONTAINER_COMMAND=""
 POSTGRES_TEST_CONTAINER_ID=""
 MYSQL_TEST_CONTAINER_ID=""
 REDIS_TEST_CONTAINER_ID=""
+ENABLE_PEBBLE=""
+PEBBLE_BIN=""
+PEBBLE_VERSION="v2.10.3" # keep in sync with the pebble cache key in .github/workflows/test_pr.yml
+PEBBLE_PID=""
+ACMEDNS_PID=""
 SERVER_PID=""
 DR_SERVER_PID=""
 DR_HOME1=""
@@ -129,6 +143,8 @@ while [[ $# -gt 0 ]]; do
     --mysql-url) ENABLE_MYSQL=1; MYSQL_URL_ARG="$2"; shift 2 ;;
     --redis) ENABLE_REDIS=1; shift ;;
     --redis-url) ENABLE_REDIS=1; REDIS_URL_ARG="$2"; shift 2 ;;
+    --pebble) ENABLE_PEBBLE=1; shift ;;
+    --pebble-bin) ENABLE_PEBBLE=1; PEBBLE_BIN="$2"; shift 2 ;;
     --seaweedfs) ENABLE_SEAWEEDFS=1; shift ;;
     --s3-url) ENABLE_SEAWEEDFS=1; S3_URL_ARG="$2"; shift 2 ;;
     --kube-registry) KUBE_REGISTRY_URL="$2"; shift 2 ;;
@@ -462,6 +478,16 @@ cleanup() {
     kill -9 "$DR_SERVER_PID" >/dev/null 2>&1 || true
     DR_SERVER_PID=""
   fi
+
+  if [[ -n "$PEBBLE_PID" ]]; then
+    kill -9 "$PEBBLE_PID" >/dev/null 2>&1 || true
+    PEBBLE_PID=""
+  fi
+  if [[ -n "$ACMEDNS_PID" ]]; then
+    kill -9 "$ACMEDNS_PID" >/dev/null 2>&1 || true
+    ACMEDNS_PID=""
+  fi
+  force_rm config_dns.toml dns_work
 
   remove_session_containers
 
@@ -900,6 +926,135 @@ EOF
   CL_CONFIG_FILE=config_basic_test.toml GOCOVERDIR=$GOCOVERDIR/../client ../openrun server stop --wait
   SERVER_PID=""
   rm -rf metadata run/openrun.sock config_basic_*.toml
+fi
+
+# ACME DNS-01 challenge through an external script (https.dns_challenge_script),
+# against the Pebble test CA. tests/acmedns is the DNS server for the test
+# zone: certs/dns_hook.sh sets the TXT records in it, Pebble and the OpenRun
+# server resolve through it
+if [[ -n "$ENABLE_PEBBLE" ]] && contains_any "test_dns_challenge.yaml"; then
+  rm -f run/openrun.sock
+  force_rm metadata dns_work
+  mkdir -p dns_work
+  if [[ -z "$PEBBLE_BIN" ]]; then
+    # Kept outside the checkout, in a folder named after the version: it
+    # survives a clean checkout, and CI caches this folder
+    PEBBLE_DIR="${OPENRUN_TEST_CACHE_DIR:-$HOME/.cache/openrun-tests}/pebble-$PEBBLE_VERSION"
+    PEBBLE_BIN="$PEBBLE_DIR/pebble"
+    if [[ ! -x "$PEBBLE_BIN" ]]; then
+      echo "Installing pebble $PEBBLE_VERSION into $PEBBLE_DIR"
+      mkdir -p "$PEBBLE_DIR"
+      (cd "$(mktemp -d)" && GOBIN="$PEBBLE_DIR" GOFLAGS=-mod=mod GOWORK=off \
+        go install "github.com/letsencrypt/pebble/v2/cmd/pebble@$PEBBLE_VERSION")
+    fi
+  fi
+  go build -o ./dns_work/acmedns ./acmedns
+
+  PEBBLE_PORT=$((PORT_BASE + 3))
+  PEBBLE_MGMT_PORT=$((PORT_BASE + 4))
+  export DNS_TEST_PORT=$((PORT_BASE + 5))
+  export DNS_TEST_HTTP_PORT=$((PORT_BASE + 6))
+  for p in "$PEBBLE_PORT" "$PEBBLE_MGMT_PORT" "$DNS_TEST_PORT" "$DNS_TEST_HTTP_PORT"; do
+    wait_port_free "$p"
+  done
+
+  # Cert for Pebble's own https listener, the server trusts it through acme_ca_cert
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=pebble test" \
+    -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" -keyout dns_work/pebble.key -out dns_work/pebble.crt 2>/dev/null
+  cat <<EOF > dns_work/pebble.json
+{"pebble": {"listenAddress": "127.0.0.1:$PEBBLE_PORT", "managementListenAddress": "127.0.0.1:$PEBBLE_MGMT_PORT",
+ "certificate": "$PWD/dns_work/pebble.crt", "privateKey": "$PWD/dns_work/pebble.key",
+ "httpPort": 5002, "tlsPort": 5001, "ocspResponderURL": "", "externalAccountBindingRequired": false}}
+EOF
+  ./dns_work/acmedns -dns "127.0.0.1:$DNS_TEST_PORT" -http "127.0.0.1:$DNS_TEST_HTTP_PORT" -zone example.test > dns_work/acmedns.log 2>&1 &
+  ACMEDNS_PID=$!
+  PEBBLE_VA_NOSLEEP=1 PEBBLE_WFE_NONCEREJECT=0 "$PEBBLE_BIN" -config dns_work/pebble.json \
+    -dnsserver "127.0.0.1:$DNS_TEST_PORT" > dns_work/pebble.log 2>&1 &
+  PEBBLE_PID=$!
+  wait_for_http "$DNS_TEST_HTTP_PORT"
+  for attempt in {1..100}; do
+    curl -sS --cacert dns_work/pebble.crt -o /dev/null "https://localhost:$PEBBLE_PORT/dir" 2>/dev/null && break
+    sleep 0.1
+  done
+
+  # The script is copied out of the repo checkout: the server refuses a
+  # script which is writable by group or others, which a checkout can be
+  mkdir -p dns_work/hook
+  cp certs/dns_hook.sh dns_work/hook/dns_hook.sh
+  chmod 755 dns_work dns_work/hook dns_work/hook/dns_hook.sh
+  export DNS_HOOK_TOKEN="SENTINEL-dns-token-$RANDOM$RANDOM"
+
+  # write_dns_config DOMAINS ON_DEMAND: DOMAINS is the toml list body
+  write_dns_config() {
+    cat <<EOF > config_dns.toml
+[security]
+admin_password_bcrypt = "\$2a\$10\$PMaPsOVMBfKuDG04RsqJbeKIOJjlYi1Ie1KQbPCZRQx38bqYfernm"
+
+[http]
+port = $SERVER_HTTP_PORT
+[https]
+port = $SERVER_HTTPS_PORT
+acme_ca_url = "https://localhost:$PEBBLE_PORT/dir"
+acme_ca_cert = "$PWD/dns_work/pebble.crt"
+dns_challenge_script = "$PWD/dns_work/hook/dns_hook.sh"
+dns_challenge_domains = [$1]
+dns_challenge_on_demand = $2
+dns_resolvers = ["127.0.0.1:$DNS_TEST_PORT"]
+dns_propagation_timeout = "30s"
+[https.dns_challenge_env]
+DNS_TEST_URL = "http://127.0.0.1:$DNS_TEST_HTTP_PORT"
+DNS_HOOK_DIR = "$PWD/dns_work"
+DNS_HOOK_TOKEN = '{{secret_from "env" "DNS_HOOK_TOKEN_SRC"}}'
+
+[secret.env]
+
+[system]
+default_domain = "dns.example.test"
+EOF
+  }
+
+  start_dns_server() {
+    wait_port_free "$SERVER_HTTP_PORT" && wait_port_free "$SERVER_HTTPS_PORT"
+    # OPENRUN_TEST_SERVER_ONLY is in the server env only, the hook script
+    # fails if it sees it. The token reaches the script through a secret
+    # template in dns_challenge_env
+    DNS_HOOK_TOKEN_SRC="$DNS_HOOK_TOKEN" OPENRUN_TEST_SERVER_ONLY=1 CL_CONFIG_FILE=config_dns.toml GOCOVERDIR=$GOCOVERDIR ../openrun server start >> dns_work/server.stdout 2>&1 &
+    SERVER_PID=$!
+    wait_for_http "$SERVER_HTTP_PORT"
+    wait_for_socket
+  }
+  stop_dns_server() {
+    CL_CONFIG_FILE=config_dns.toml GOCOVERDIR=$GOCOVERDIR/../client ../openrun server stop --wait
+    SERVER_PID=""
+  }
+
+  echo "********Testing ACME DNS challenge script: cold start *********"
+  write_dns_config '"dns.example.test", "*.dns.example.test"' false
+  start_dns_server
+  commander test $VERBOSE test_dns_challenge.yaml
+  stop_dns_server
+
+  echo "********Testing ACME DNS challenge script: restart, earlier certs, failing script *********"
+  touch dns_work/dns_hook_fail
+  write_dns_config '"dns.example.test", "new.example.test"' false
+  start_dns_server
+  commander test $VERBOSE test_dns_challenge_restart.yaml
+  stop_dns_server
+  rm -f dns_work/dns_hook_fail
+
+  echo "********Testing ACME DNS challenge script: on demand *********"
+  write_dns_config '"dns.example.test"' true
+  start_dns_server
+  commander test $VERBOSE test_dns_challenge_ondemand.yaml
+  stop_dns_server
+
+  MATCHED_TESTS+=(test_dns_challenge.yaml)
+  kill -9 "$PEBBLE_PID" "$ACMEDNS_PID" >/dev/null 2>&1 || true
+  PEBBLE_PID=""
+  ACMEDNS_PID=""
+  force_rm metadata run/openrun.sock config_dns.toml dns_work
+elif [[ ${#TESTS[@]} -eq 0 ]]; then
+  echo "Skipping the ACME DNS challenge script tests; --pebble is not set"
 fi
 
 if [[ ${#TESTS[@]} -eq 0 ]]; then

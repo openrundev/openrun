@@ -115,7 +115,7 @@ Remove the default grant once your own grants are in place. Builtin roles cover 
 
 Every app has a `domain:path` address. Entries without a domain use `system.default_domain`, which is `localhost` out of the box. With a wildcard DNS record such as `*.example.com` pointing at the server, apps can be placed on their own subdomains without further DNS changes, for example `app("reports.example.com:/", ...)`. Requests for unknown hostnames return 404. See [app routing]({{< ref "docs/applications/routing" >}}).
 
-For local development, OpenRun creates certificates with mkcert for `localhost`, `*.localhost` and other local domains. For production, setting `https.service_email` turns on certmagic, which issues and renews Let's Encrypt certificates for every served domain. Test with `use_staging = true` first to stay within the Let's Encrypt rate limits. Running behind an existing reverse proxy is also supported. See [networking]({{< ref "docs/configuration/networking" >}}).
+For local development, OpenRun creates certificates with mkcert for `localhost`, `*.localhost` and other local domains. For production, setting `https.service_email` turns on certmagic, which issues and renews Let's Encrypt certificates for every served domain. Test with `use_staging = true` first to stay within the Let's Encrypt rate limits. Running behind an existing reverse proxy is also supported. See [TLS certificates]({{< ref "docs/configuration/tls" >}}) for the certificate setup and [networking]({{< ref "docs/configuration/networking" >}}) for ports and domains.
 
 ## Secrets
 

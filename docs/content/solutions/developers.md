@@ -39,7 +39,7 @@ Staged deployments give every app a [staging environment]({{< ref "docs/applicat
 ## What You Do Not Manage
 
 - **Reverse proxy**: OpenRun is itself the web server. There is no Nginx or Traefik to configure.
-- **TLS certificates**: certs are [created and renewed automatically]({{< ref "docs/configuration/networking/#enable-automatic-signed-certificate" >}}) per domain.
+- **TLS certificates**: certs are [created and renewed automatically]({{< ref "docs/configuration/tls/#automatic-certificates" >}}) per domain.
 - **Authentication**: apps are protected with the OAuth, OIDC or SAML config [set up once]({{< ref "docs/configuration/authentication/" >}}) at the server level.
 - **Secrets**: apps read secrets from [AWS Secrets Manager, HashiCorp Vault or other providers]({{< ref "docs/configuration/secrets/" >}}) without embedding credentials in config.
 - **Idle resources**: idle app containers are [stopped automatically]({{< ref "docs/container/config/" >}}) and restart lazily on the next request.

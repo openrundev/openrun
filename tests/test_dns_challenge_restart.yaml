@@ -1,0 +1,69 @@
+# ACME DNS-01 challenge script, phase 2: the server is restarted with
+# dns_challenge_domains = ["dns.example.test", "new.example.test"] (the
+# wildcard is no longer listed) and a script which fails and prints its token
+config:
+  env:
+    CL_CONFIG_FILE: config_dns.toml
+    GOCOVERDIR: ${GOCOVERDIR}/../client
+    MAIN_HTTPS_PORT: ${MAIN_HTTPS_PORT}
+    DNS_TEST_HTTP_PORT: ${DNS_TEST_HTTP_PORT}
+    DNS_HOOK_TOKEN: ${DNS_HOOK_TOKEN}
+tests:
+  dnsr010: ## the listed cert is loaded from the cert storage, no new issuance for it
+    command: openssl s_client -connect 127.0.0.1:${MAIN_HTTPS_PORT} -servername dns.example.test </dev/null 2>/dev/null | openssl x509 -noout -text
+    stdout:
+      contains:
+        - Pebble Intermediate CA
+        - DNS:dns.example.test
+  dnsr020: ## the subdomain is not covered by the list any more: the wildcard cert from the storage is still served
+    command: openssl s_client -connect 127.0.0.1:${MAIN_HTTPS_PORT} -servername app.dns.example.test </dev/null 2>/dev/null | openssl x509 -noout -text
+    stdout:
+      contains:
+        - Pebble Intermediate CA
+        - "DNS:*.dns.example.test"
+  dnsr030: ## with a warning that the cert will not be renewed
+    command: grep -h "Domain app.dns.example.test is not covered" logs/openrun.json
+    stdout:
+      contains:
+        - its certificate expires on
+        - will not be renewed
+  dnsr040: ## the script is run for the new listed name and fails
+    command: |
+      for i in $(seq 1 60); do
+        grep -q "present _acme-challenge.new.example.test." dns_work/dns_hook_calls.log && break
+        sleep 1
+      done
+      for i in $(seq 1 30); do
+        grep -h "DNS challenge script run" logs/openrun.json | grep -q '"level":"warn"' && break
+        sleep 1
+      done
+      grep -h "DNS challenge script run" logs/openrun.json | grep '"level":"warn"' | head -1
+    stdout:
+      contains:
+        - '"action":"present"'
+        - _acme-challenge.new.example.test.
+        - exit status 1
+  dnsr050: ## the failing script does print the token: run by hand here, outside the server
+    command: |
+      DNS_HOOK_DIR=$PWD/dns_work/manual OPENRUN_DNS_ACTION=present OPENRUN_DNS_FQDN=x. OPENRUN_DNS_VALUE=y
+      export DNS_HOOK_DIR OPENRUN_DNS_ACTION OPENRUN_DNS_FQDN OPENRUN_DNS_VALUE
+      mkdir -p $DNS_HOOK_DIR && touch $DNS_HOOK_DIR/dns_hook_fail
+      echo "lines with the token $(dns_work/hook/dns_hook.sh present x. y 2>&1 | grep -c -e "$DNS_HOOK_TOKEN")"
+      rm -rf $DNS_HOOK_DIR
+    stdout:
+      exactly: lines with the token 2
+  dnsr060: ## the token printed by the failing script is not in the server logs or the server output
+    command: |
+      sleep 2
+      count=$(grep -r -l -e "$DNS_HOOK_TOKEN" logs dns_work/server.stdout | wc -l | tr -d ' ')
+      echo "files with the token $count"
+    stdout:
+      exactly: files with the token 0
+  dnsr070: ## no TXT record was set by the failing script
+    command: curl -s http://127.0.0.1:${DNS_TEST_HTTP_PORT}/history | grep -c new.example.test
+    stdout:
+      exactly: "0"
+    exit-code: 1
+  dnsr080: ## the name whose issuance failed gets the default cert
+    command: openssl s_client -connect 127.0.0.1:${MAIN_HTTPS_PORT} -servername new.example.test </dev/null 2>/dev/null | openssl x509 -noout -issuer -nameopt RFC2253
+    stdout: O=OpenRun Server

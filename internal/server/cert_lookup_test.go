@@ -638,6 +638,8 @@ type fakeConn struct {
 
 func (c fakeConn) LocalAddr() net.Addr { return c.local }
 
+func (c fakeConn) RemoteAddr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 40000} }
+
 func (f *certLookupFixture) getByIP(ip string) []byte {
 	f.t.Helper()
 	cert, err := f.provider.GetCertificate(&tls.ClientHelloInfo{

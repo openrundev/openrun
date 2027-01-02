@@ -1,0 +1,85 @@
+# ACME DNS-01 challenge through https.dns_challenge_script, against the Pebble
+# test CA (run_cli_tests.sh --pebble). Phase 1: cold start with
+# dns_challenge_domains = ["dns.example.test", "*.dns.example.test"]
+config:
+  env:
+    CL_CONFIG_FILE: config_dns.toml
+    GOCOVERDIR: ${GOCOVERDIR}/../client
+    MAIN_HTTPS_PORT: ${MAIN_HTTPS_PORT}
+    DNS_TEST_HTTP_PORT: ${DNS_TEST_HTTP_PORT}
+tests:
+  dns010: ## the listed certs are obtained at server start, before any TLS handshake to the server
+    command: |
+      for i in $(seq 1 90); do
+        n=$(curl -s http://127.0.0.1:${DNS_TEST_HTTP_PORT}/history | grep -c '^cleanup ')
+        [ "$n" -ge 2 ] && break
+        sleep 1
+      done
+      curl -s http://127.0.0.1:${DNS_TEST_HTTP_PORT}/history | awk '{print $1, $2}'
+    stdout:
+      exactly: |-
+        present _acme-challenge.dns.example.test.
+        cleanup _acme-challenge.dns.example.test.
+        present _acme-challenge.dns.example.test.
+        cleanup _acme-challenge.dns.example.test.
+  dns020: ## the two challenges for the one record name did not overlap: each value is removed before the next is added
+    command: |
+      curl -s http://127.0.0.1:${DNS_TEST_HTTP_PORT}/history | awk '
+        $1 == "present" { if (held != "") { print "overlap"; exit 1 }; held = $3 }
+        $1 == "cleanup" { if (held != $3) { print "cleanup of another value"; exit 1 }; held = "" }
+        END { if (held != "") { print "value left behind"; exit 1 }; print "no overlap" }'
+    stdout: no overlap
+  dns030: ## the TXT record set is empty after the cleanups
+    command: curl -s "http://127.0.0.1:${DNS_TEST_HTTP_PORT}/txt?fqdn=_acme-challenge.dns.example.test" | wc -l | tr -d ' '
+    stdout:
+      exactly: "0"
+  dns040: ## the listed name is served its cert from the test CA
+    command: |
+      for i in $(seq 1 30); do
+        out=$(openssl s_client -connect 127.0.0.1:${MAIN_HTTPS_PORT} -servername dns.example.test </dev/null 2>/dev/null | openssl x509 -noout -text 2>/dev/null)
+        echo "$out" | grep -q Pebble && break
+        sleep 1
+      done
+      echo "$out"
+    stdout:
+      contains:
+        - Pebble Intermediate CA
+        - DNS:dns.example.test
+  dns050: ## app on a subdomain, it is covered by the wildcard cert
+    command: ../openrun app create --auth none --approve ./testapp app.dns.example.test:/
+  dns060: ## app on a domain which is not in dns_challenge_domains
+    command: ../openrun app create --auth none --approve ./testapp other.example.test:/
+  dns070: ## the subdomain is served from the wildcard cert
+    command: openssl s_client -connect 127.0.0.1:${MAIN_HTTPS_PORT} -servername app.dns.example.test </dev/null 2>/dev/null | openssl x509 -noout -text
+    stdout:
+      contains:
+        - Pebble Intermediate CA
+        - "DNS:*.dns.example.test"
+  dns080: ## the cert is valid for the app, checked against the test CA root
+    command: |
+      curl -sk https://127.0.0.1:$(grep -o '"managementListenAddress": "127.0.0.1:[0-9]*' dns_work/pebble.json | grep -o '[0-9]*$')/roots/0 > dns_work/pebble_root.pem
+      curl -sS --cacert dns_work/pebble_root.pem --resolve app.dns.example.test:${MAIN_HTTPS_PORT}:127.0.0.1 https://app.dns.example.test:${MAIN_HTTPS_PORT}/
+    stdout: Test app body
+  dns090: ## a served domain which is not covered gets the default cert, not a handshake error
+    command: openssl s_client -connect 127.0.0.1:${MAIN_HTTPS_PORT} -servername other.example.test </dev/null 2>/dev/null | openssl x509 -noout -issuer -nameopt RFC2253
+    stdout: O=OpenRun Server
+  dns100: ## a domain which is not served gets the default cert
+    command: openssl s_client -connect 127.0.0.1:${MAIN_HTTPS_PORT} -servername unknown.example.test </dev/null 2>/dev/null | openssl x509 -noout -issuer -nameopt RFC2253
+    stdout: O=OpenRun Server
+  dns110: ## a handshake without SNI gets the default cert
+    command: openssl s_client -connect 127.0.0.1:${MAIN_HTTPS_PORT} </dev/null 2>/dev/null | openssl x509 -noout -issuer -nameopt RFC2253
+    stdout: O=OpenRun Server
+  dns120: ## no cert was issued for the handshakes, the script ran for the two listed names only
+    command: cat dns_work/dns_hook_calls.log
+    stdout:
+      line-count: 4
+      not-contains:
+        - other.example.test
+        - app.dns.example.test
+  dns130: ## the served domain which is not covered is reported, the domain which is not served is not
+    command: grep -h "is not covered by https dns_challenge_domains" logs/openrun.json
+    stdout:
+      contains:
+        - Domain other.example.test is not covered
+      not-contains:
+        - unknown.example.test
